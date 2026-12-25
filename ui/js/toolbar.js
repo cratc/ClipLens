@@ -38,10 +38,13 @@ function applyLook(payload) {
   bar.style.background = 'rgba(24, 26, 32, ' + (op / 100).toFixed(2) + ')';
 }
 
-function runAction(id, isWriting) {
+function runAction(id, isWriting, extId) {
   if (running) return;
   running = true;
-  invoke('run_action', { id, writing: isWriting }).catch((err) => {
+  const p = extId
+    ? invoke('run_extension_action', { extId, actionId: id })
+    : invoke('run_action', { id, writing: isWriting });
+  p.catch((err) => {
     running = false;
     invoke('show_toast', { text: String(err) }).catch(() => {});
   });
@@ -71,35 +74,70 @@ function render(payload) {
   wrap.style.maxWidth = payload.maxWidth > 0 ? payload.maxWidth + 'px' : '';
 
   const limit = Number(payload.maxActions) > 0 ? Math.floor(Number(payload.maxActions)) : 0;
-  const visible = limit > 0 ? payload.actions.slice(0, limit) : payload.actions;
+  // maxActions 只限制内置/普通动作，不挤掉扩展按钮（与原 AI 写作行为一致）。
+  let builtinCount = 0;
+  const visible = [];
+  for (const a of payload.actions) {
+    if (!a.extId) {
+      if (limit > 0 && builtinCount >= limit) continue;
+      builtinCount++;
+    }
+    visible.push(a);
+  }
+  const compact = payload.mode === 'compact';
+  const groups = [];
+  let openGroup = null;
+
   for (const a of visible) {
-    const b = button(a.name, a.icon || '•');
-    b.onclick = () => runAction(a.id, false);
-    actions.appendChild(b);
+    const subs = Array.isArray(a.submenu) ? a.submenu : [];
+    if (subs.length) {
+      const label = a.name + (compact ? '' : ' ▾');
+      const toggle = button(compact ? a.name : label, a.icon || 'svg:sparkles');
+      toggle.setAttribute('aria-expanded', 'false');
+      actions.appendChild(toggle);
+      groups.push({ a, toggle, subs });
+    } else {
+      const b = button(a.name, a.icon || '•');
+      b.onclick = () => runAction(a.id, false, a.extId);
+      actions.appendChild(b);
+    }
   }
 
-  if (payload.writingActions && payload.writingActions.length) {
-    const compact = payload.mode === 'compact';
-    const toggle = button(compact ? 'AI 写作' : 'AI 写作 ▾', 'svg:sparkles');
-    toggle.setAttribute('aria-controls', 'writing');
-    toggle.setAttribute('aria-expanded', 'false');
-    actions.appendChild(toggle);
-    for (const a of payload.writingActions) {
-      const b = button(a.name, a.icon || '');
-      b.onclick = () => runAction(a.id, true);
-      writing.appendChild(b);
-    }
+  if (groups.length) {
     const collapsed = wrap.getBoundingClientRect();
     wrap.style.width = Math.ceil(collapsed.width) + 'px';
-    toggle.onclick = () => {
-      if (running) return;
-      writing.hidden = !writing.hidden;
-      const label = toggle.lastChild;
-      label.textContent = compact ? 'AI 写作' : (writing.hidden ? 'AI 写作 ▾' : 'AI 写作 ▴');
-      toggle.title = writing.hidden ? 'AI 写作' : '收起 AI 写作';
-      toggle.setAttribute('aria-expanded', String(!writing.hidden));
-      show(Math.ceil(collapsed.height));
+    const closeAll = () => {
+      openGroup = null;
+      writing.hidden = true;
+      writing.replaceChildren();
+      for (const g of groups) {
+        g.toggle.setAttribute('aria-expanded', 'false');
+        g.toggle.lastChild.textContent = g.a.name + (compact ? '' : ' ▾');
+        g.toggle.title = g.a.name;
+      }
     };
+    for (const g of groups) {
+      g.toggle.onclick = () => {
+        if (running) return;
+        if (openGroup === g.a.extId + ':' + g.a.id) {
+          closeAll();
+          show(Math.ceil(collapsed.height));
+          return;
+        }
+        closeAll();
+        openGroup = g.a.extId + ':' + g.a.id;
+        g.toggle.setAttribute('aria-expanded', 'true');
+        g.toggle.lastChild.textContent = g.a.name + (compact ? '' : ' ▴');
+        g.toggle.title = '收起 ' + g.a.name;
+        for (const s of g.subs) {
+          const b = button(s.name, s.icon || '');
+          b.onclick = () => runAction(s.id, false, s.extId || g.a.extId);
+          writing.appendChild(b);
+        }
+        writing.hidden = false;
+        show(Math.ceil(collapsed.height));
+      };
+    }
   }
   show();
 }

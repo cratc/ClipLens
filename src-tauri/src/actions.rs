@@ -122,7 +122,7 @@ fn bubble_result(title: &str, text: &str) {
     win::push_bubble(json!({ "title": title, "text": text, "pinnable": true, "toast": false }));
 }
 
-fn run_builtin(name: &str, text: &str, cfg: &Config) -> Result<(), String> {
+pub(crate) fn run_builtin(name: &str, text: &str, cfg: &Config) -> Result<(), String> {
     match name {
         "copy" => {
             if clipboard::set_text(text) {
@@ -191,7 +191,7 @@ fn parse_quick_translate(body: &str) -> Option<String> {
     Some(out)
 }
 
-fn urlencode(s: &str) -> String {
+pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
         match b {
@@ -501,7 +501,7 @@ fn plan_web_url(template: &str, prompt: &str, text: &str) -> Result<WebUrlPlan, 
     Ok(WebUrlPlan::Open(url))
 }
 
-fn open_external_url(u: &str) -> Result<(), String> {
+pub(crate) fn open_external_url(u: &str) -> Result<(), String> {
     if !(u.starts_with("http://") || u.starts_with("https://")) {
         return Err(format!("不允许打开的链接: {u}"));
     }

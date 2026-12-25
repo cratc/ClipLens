@@ -337,18 +337,17 @@ fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
             t0.elapsed().as_millis()
         ));
         *state().pending_text.lock().unwrap() = Some(text.clone());
-        let actions: Vec<_> = cfg.actions.iter().filter(|a| a.enabled).cloned().collect();
-        let writing_actions: Vec<_> = crate::config::writing_actions()
-            .map(|(id, name)| {
-                let icon = format!("svg:{}", crate::config::writing_icon(id));
-                serde_json::json!({ "id": id, "name": name, "icon": icon })
-            })
+        *state().pending_app.lock().unwrap() = exe.clone();
+        let mut actions: Vec<serde_json::Value> = cfg.actions.iter()
+            .filter(|a| a.enabled)
+            .map(|a| serde_json::to_value(a).unwrap_or_default())
             .collect();
+        actions.extend(crate::ext::toolbar_items(&text, &exe));
         let st = &cfg.settings;
         let payload = serde_json::json!({
             "text": text,
             "actions": actions,
-            "writingActions": writing_actions,
+            "writingActions": Vec::<serde_json::Value>::new(),
             "maxWidth": crate::win::toolbar_max_width(),
             "mode": st.toolbar_mode,
             "iconSize": st.toolbar_icon_size,

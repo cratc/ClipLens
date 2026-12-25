@@ -4,7 +4,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 
 - 技术栈：Tauri 2 + Rust 后端 + 原生 HTML/CSS/JS 前端（WebView2 渲染）
 - 数据全部在本机，无账号、无云同步
-- 版本：v0.1.2（2026-12-24 修复点击工具条动作后应用假死、划词不再弹出）
+- 版本：v0.2.0（2026-12-25 新增 QuickJS 自有扩展体系、扩展管理页与热加载；AI 写作迁移为内置扩展）
 
 ---
 
@@ -21,7 +21,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 ## 二、安装
 
 **方式 A：安装包（推荐）**
-1. 运行 `src-tauri/target/release/bundle/nsis/ClipLens_0.1.2_x64-setup.exe`
+1. 运行 `src-tauri/target/release/bundle/nsis/ClipLens_0.2.0_x64-setup.exe`（仅升级程序文件，不删除 `%APPDATA%\ClipLens` 配置）
 2. 免管理员，默认装到 `%LOCALAPPDATA%\ClipLens`，并在开始菜单创建快捷方式（不创建桌面快捷方式，需要的话可自行从开始菜单拖出）
 3. 启动后托盘出现图标即表示划词监听已开始
 
@@ -76,6 +76,20 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 
 - 读取选中文本可能临时模拟 `Ctrl+C`；ClipLens 会先对剪贴板做快照（文本、HTML、RTF、DIB 图片等），动作完成或隐藏后**仅在剪贴板未被其他程序改动时**还原，不会污染你原本复制的内容。
 - GDI 对象格式（EMF/图元文件、纯位图句柄等）无法按字节无损快照，会被跳过；从 Word/WPS 复制的文本（含 EMF 预览图）仍可正常划词，还原后文本/HTML/RTF 保留，仅该 GDI 预览格式不保留。若剪贴板**只有**这类格式（例如只复制了一张老式位图），本次划词会直接跳过以免清空你的剪贴板。
+
+### 扩展系统（v0.2 新增，热加载无需重编客户端）
+
+- **自有格式优先**：扩展 = 一个文件夹（`manifest.json` + 可选外置 `main.js`）或打包的 `.zip`（可直接把后缀改成 `.clipext` 分发）。
+- **零常驻引擎内存**：采用 QuickJS（`rquickjs`）按需即用即毁模型——平时 0 个引擎实例、0 个后台脚本、0 个额外 WebView2 沙箱进程；每次点击动作在独立 worker 线程临时创建引擎，执行完立即销毁。源码每次点击从磁盘懒读取，改完 `main.js` 下一次划词点击立即生效。
+- **内置扩展迁移**：原硬编码的「AI 写作」分组（润色/纠错/总结/精简/扩写）已迁移为内置扩展 `ai-writing`（位于 `%APPDATA%\ClipLens\extensions\ai-writing\`），提示词与原先完全一致，可在扩展页禁用、编辑或恢复出厂内置扩展；用户主动删除后不会被自动复活。
+- **管理入口**：「设置 → 扩展」页支持：
+  - 粘贴 `manifest` JSON（可选附 `main.js`）一键安装/热更新（同 `id` 覆盖安装保留用户参数与 `data.json`）；
+  - 导入 zip / 文件夹、从 https 直链安装 zip、按来源 URL 一键更新、导出 `.clipext`、启停、参数配置（支持 `secret` 密钥 DPAPI 加密存储）；
+  - 内置 4 套可运行模板（文本转换、正则收窄网页搜索、自定义 AI 气泡结果、外置 `main.js` 多函数 Base64）；
+  - 「复制《AI 扩展开发规范》给 AI」按钮：复制完整宿主 API 文档与示例，直接发给 AI 即可生成新扩展。
+- **动作类型**：`js`（内联 `script` 或外置 `main.js` 中 `register(name, fn)` 入口）、`url`（`{{text}}`/`{{raw}}`/`{{opt:id}}` 模板）、`ai`（复用全局 Key，`window` 流式对话窗或 `bubble` 后台气泡结果）、`builtin`（内置复制/快译等）、`command`（本地命令）。支持 `submenu` 折叠分组、`regex` 捕获组收窄文本、`requirements`（text/url/email/path）、`requiredApps`/`excludedApps`、动作后处理 `after`（`show-result`/`paste-result`/`copy-result`/`preview-result`/`none`）。
+- **宿主安全限制**：脚本必须**同步写法**（`cliplens.fetch` / `cliplens.ai.chat` 同步返回，不支持 async/await；内置 UTF-8 安全的 `TextEncoder`/`TextDecoder`/`btoa`/`atob` polyfill）。默认超时 20s（可配 1~120s）、QuickJS 内存上限 32MB（可配 8~128MB）、HTTP 响应 ≤16MB、本地 KV `data.json` ≤256KB。权限开关 `permissions`：`network`（默认开）、`clipboard`（默认开）、`openUrl`（默认开）、`shell`（默认关，JS `run/spawn` 需显式开启）。全局 AI Key 只在 Rust 内读取，绝不暴露给扩展脚本。
+- **MioClip 兼容说明**：本期不直接跑 MioClip 的 `Config.yaml`；后续如需导入可再做格式转换器（已实测官方 153 个扩展中约 96% 的能力可被上述 API 覆盖）。
 
 ---
 
@@ -193,7 +207,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 
 - 管理员权限窗口内无法划词/模拟按键（系统 UIPI 限制，见上）。
 - 默认 9 个动作一字排开偏宽，小屏或高缩放下可能需要精简部分动作（设置页可启用/停用）。
-- v0.1 尚无扩展包体系（JS 脚本 / URL 模板 / 子菜单 / 按内容与站点条件显示等），已规划在 v0.2–v0.4，详见 `PLAN.md` 第五节。
+- 自有扩展体系已在 v0.2 落地（见「使用方式 → 扩展系统」）；直接兼容 MioClip 的 `Config.yaml` 导入转换器留待后续按需开发。
 
 ---
 
@@ -203,14 +217,19 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 ClipLens/
 ├─ PLAN.md                  进度盘点与分阶段计划（含扩展性路线图）
 ├─ README.md                本文件
-├─ ui/                      前端页面（toolbar / bubble / ai / settings 与 js、css）
+├─ ui/                      前端页面（toolbar / bubble / ai / settings 与 js，含 ext_settings.js）
 └─ src-tauri/
    ├─ Cargo.toml
    ├─ tauri.conf.json       打包配置（NSIS currentUser）
    ├─ capabilities/         Tauri 权限
    ├─ icons/                应用图标
-   ├─ src/                   main / hook / clipboard / win / actions / ai / config / state
+   ├─ src/                   main / hook / clipboard / win / actions / ai / config / state / ext / ext_js
    └─ target/release/       构建产物（exe 与 bundle/nsis 安装包）
 ```
 
-配置目录：`%APPDATA%\ClipLens\`（`config.json`，损坏备份 `config.invalid.json`）。
+配置目录：`%APPDATA%\ClipLens\`（`config.json`；扩展目录 `extensions\<id>\`、扩展状态与参数 `extension-state.json`、加密密钥 `extensions\local\secrets.json`）。
+
+### v0.2 更新记录（2026-12-25）
+- 新增自有扩展体系（QuickJS 按需即用即毁，零常驻引擎内存、零额外 WebView2 沙箱窗口），支持 JS / URL / AI / 内置 / 命令五种动作、折叠子菜单、参数与 DPAPI 密钥、正则与来源应用显隐、热加载目录监听。
+- 新增「设置 → 扩展」管理页：粘贴安装/热更新、zip/文件夹/URL 导入与按来源更新、导出 `.clipext`、4 套一键模板、一键复制《AI 扩展开发规范》给 AI。
+- 「AI 写作」迁移为内置扩展 `ai-writing`（提示词不变），工具条支持通用折叠子菜单。

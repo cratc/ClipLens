@@ -33,7 +33,7 @@ function clamp(v, lo, hi) {
 }
 
 /* ---------- 页面切换 ---------- */
-const PAGES = ['ai', 'toolbar', 'general'];
+const PAGES = ['ai', 'toolbar', 'ext', 'general'];
 function switchPage(page, scrollToTop = true) {
   if (!PAGES.includes(page)) page = 'ai';
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
@@ -50,6 +50,9 @@ async function load() {
   renderActions();
   renderToolbar();
   renderGeneral();
+  if (window.ExtPage) {
+    window.ExtPage.refresh(true).then(() => renderPreview());
+  }
 }
 
 function saved() {
@@ -191,11 +194,15 @@ function renderPreview() {
   const limit = Math.floor(Number(s.maxActions) || 0);
   const shown = limit > 0 ? enabled.slice(0, limit) : enabled;
   shown.forEach((a) => bar.appendChild(pvButton(a.name, a.icon)));
-  if (shown.length) bar.appendChild(el('span', 'sep'));
-  bar.appendChild(pvButton(s.toolbarMode === 'compact' ? 'AI 写作' : 'AI 写作 ▾', 'svg:sparkles'));
+  const extItems = window.ExtPage ? window.ExtPage.previewItems() : [];
+  if (shown.length && extItems.length) bar.appendChild(el('span', 'sep'));
+  extItems.forEach((t) => {
+    const label = t.hasSubmenu ? (s.toolbarMode === 'compact' ? t.title : t.title + ' ▾') : t.title;
+    bar.appendChild(pvButton(label, t.icon));
+  });
 
   let note = s.toolbarMode === 'compact' ? '紧凑模式：仅显示图标，鼠标悬停显示名称。' : '宽松模式：图标与文字并排显示。';
-  if (!enabled.length) note += ' 暂未启用任何动作。';
+  if (!enabled.length && !extItems.length) note += ' 暂未启用任何动作。';
   else if (limit > 0 && enabled.length > limit) note += ' 已启用 ' + enabled.length + ' 个动作，按上限仅显示前 ' + limit + ' 个。';
   $('previewNote').textContent = note;
 }
@@ -607,6 +614,9 @@ const SEARCH = [
   { page: 'toolbar', sel: '#previewBar', label: '工具条实时预览', where: '工具条设置', keys: '预览 实时 preview' },
   { page: 'toolbar', sel: '#actions', label: '工具条动作（添加 / 删除 / 排序 / 图标）', where: '工具条设置', keys: '动作 按钮 排序 拖拽 添加 删除 图标' },
   { page: 'toolbar', sel: '#addAction', label: '发送到网页 AI（豆包油猴脚本 / 秘塔 / 链接模板）', where: '工具条设置', keys: '豆包 网页 链接 模板 油猴 篡改猴 chatgpt 秘塔 url 脚本' },
+  { page: 'ext', sel: '#extCopyGuide', label: 'AI 写扩展规范（复制给 AI）', where: '扩展管理', keys: '扩展 插件 ai 开发 规范 代码 热更新 不写死' },
+  { page: 'ext', sel: '#extManifestText', label: '粘贴代码安装 / 热更新扩展', where: '扩展管理', keys: '安装 扩展 插件 粘贴 json main.js 热更新' },
+  { page: 'ext', sel: '#extList', label: '已安装扩展列表（启停 / 参数 / 编辑清单 / 删除）', where: '扩展管理', keys: '扩展 插件 参数 密钥 secret 启停 卸载 导入' },
   { page: 'general', sel: '[data-key="toolbarOpacity"]', label: '工具条透明度', where: '常规设置', keys: '透明度 悬浮窗 工具条 透明' },
   { page: 'general', sel: '[data-key="bubbleOpacity"]', label: '结果窗口透明度', where: '常规设置', keys: '透明度 悬浮窗 气泡 翻译 窗口 透明 结果' },
   { page: 'general', sel: '[data-key="position"]', label: '触发显示位置', where: '常规设置', keys: '触发 位置 上方 下方 弹出 显示位置' },

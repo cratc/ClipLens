@@ -135,7 +135,7 @@ impl Default for Config {
     }
 }
 
-const WRITING_ACTIONS: [(&str, &str, &str); 5] = [
+pub(crate) const WRITING_ACTIONS: [(&str, &str, &str); 5] = [
     ("cliplens-writing-polish", "润色", "润色下面的原文，让措辞自然、语句流畅、段落衔接清楚。保留原意、事实、语气和语言；只输出润色后的正文。"),
     ("cliplens-writing-correct", "纠错", "只修正下面原文的错别字、拼写、语法和标点错误。不要改写正确的措辞，不改变语气、语言或段落结构。只输出修正后的正文；无明显错误则原样输出。"),
     ("cliplens-writing-summarize", "总结", "用原文语言总结下面的内容，优先给出核心结论，必要时分点列出关键要点。保留重要事实和限定条件，不加入原文未提供的信息。"),

@@ -5,6 +5,8 @@ mod ai;
 mod clipboard;
 mod config;
 mod diag;
+mod ext;
+mod ext_js;
 mod hook;
 mod md5;
 mod state;
@@ -40,6 +42,7 @@ fn main() {
                 config: Mutex::new(cfg),
                 config_path: config_path.clone(),
                 pending_text: Mutex::new(None),
+                pending_app: Mutex::new(String::new()),
                 pending_toolbar: Mutex::new(None),
                 pending_bubble: Mutex::new(None),
                 sessions: Mutex::new(HashMap::new()),
@@ -74,6 +77,7 @@ fn main() {
                 })
                 .build(app)?;
 
+            ext::init_and_seed();
             config::spawn_watcher(config_path);
             hook::start();
             Ok(())
@@ -100,7 +104,23 @@ fn main() {
             ai::ai_ready,
             ai::ai_send,
             ai::ai_stop,
-            ai::ai_regenerate
+            ai::ai_regenerate,
+            ext::run_extension_action,
+            ext::list_extensions,
+            ext::reload_extensions,
+            ext::set_extension_enabled,
+            ext::save_extension_options,
+            ext::import_extension_zip,
+            ext::import_extension_folder,
+            ext::install_extension_url,
+            ext::install_inline_extension,
+            ext::update_extension_source,
+            ext::delete_extension,
+            ext::export_extension,
+            ext::open_extensions_folder,
+            ext::open_extension_folder,
+            ext::save_extension_manifest,
+            ext::restore_builtin_extensions
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipLens");

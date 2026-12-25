@@ -1,5 +1,11 @@
 # ClipLens 开发进度盘点与实施计划
 
+> 2026-12-25 更新：**自有扩展体系（v0.2）已实现——替代原计划的「WebView2 沙箱跑 JS」方案，改用 QuickJS 按需即用即毁。**
+> - **为什么改用 QuickJS 而不是 WebView2 沙箱**：用户核心红线是内存占用（不希望像 MioClip 那样涨到 30~80MB）。每个 WebView2 沙箱窗口都会拉起独立的 `msedgewebview2.exe` 渲染/GPU 进程（常驻几十 MB），而 QuickJS 在每次点击时用独立 worker 线程新建 `Runtime + Context`、跑完即销毁，**空闲时引擎常驻内存为 0**，也不新增任何 WebView2 进程或窗口。
+> - **开发前已完成完整备份**（见 `D:\ClipLens-backups\2026-12-25_0822_pre-extension\`、zip 备份与 git 标签 `pre-extension-baseline`），绝不覆盖已安装的 `D:\Program Files\ClipLens\`。
+> - 落地内容：`src-tauri/src/ext.rs`（清单、权限、参数、DPAPI 密钥、原子安装/更新回滚、zip 防路径穿越、目录热重载、URL 来源更新）、`src-tauri/src/ext_js.rs`（QuickJS 沙箱 + 同步宿主桥 `cliplens.*` + 超时/内存中断 + 内置 TextEncoder/btoa polyfill）、`ui/js/ext_settings.js` + `settings.html`（扩展管理页 + 4 模板 + AI 开发规范一键复制）、`ui/js/toolbar.js`（通用折叠子菜单与扩展路由）。
+> - 内置「AI 写作」迁移为 `ai-writing` 内置扩展（提示词逐字复用 `config::writing_action`）；MioClip `Config.yaml` 导入转换器推迟到后续按需再做。
+>
 > 2026-12-24 09:12 更新：**v0.1.2 修复第二个根因：点击工具条动作后应用假死、后续划词不再弹出（同步命令里创建 WebviewWindow 导致主线程死锁）。v0.1.1 的修复保留，见第六节补充。**
 >
 > 2026-12-24 08:55 更新：**v0.1.1 已修复「划词弹出不稳定」（提前处理 Phase 2 首项，根因与验证见第六节）。**

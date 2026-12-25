@@ -176,7 +176,7 @@ pub fn seq() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-pub fn send_ctrl_c() -> u32 {
+fn send_key_combo(vk: u16) -> u32 {
     unsafe {
         let mk = |vk: u16, up: bool| -> INPUT {
             let mut i: INPUT = std::mem::zeroed();
@@ -187,7 +187,28 @@ pub fn send_ctrl_c() -> u32 {
             }
             i
         };
-        let mut inputs = [mk(VK_CONTROL, false), mk(0x43, false), mk(0x43, true), mk(VK_CONTROL, true)];
+        let mut inputs = [mk(VK_CONTROL, false), mk(vk, false), mk(vk, true), mk(VK_CONTROL, true)];
         SendInput(4, inputs.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32)
     }
+}
+
+pub fn send_ctrl_c() -> u32 {
+    send_key_combo(0x43)
+}
+
+pub fn send_ctrl_v() -> u32 {
+    send_key_combo(0x56)
+}
+
+/// Put text on clipboard and paste it back into the app that had focus.
+pub fn paste_text(text: &str) -> Result<(), String> {
+    if !set_text(text) {
+        return Err("写入剪贴板失败".into());
+    }
+    std::thread::sleep(Duration::from_millis(80));
+    let sent = send_ctrl_v();
+    if sent != 4 {
+        return Err(format!("模拟粘贴按键失败（SendInput={sent}）"));
+    }
+    Ok(())
 }

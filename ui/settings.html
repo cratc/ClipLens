@@ -204,6 +204,7 @@
   <aside id="nav">
     <button class="nav-item active" data-page="ai" type="button"><span data-ic="sparkles"></span>AI 设置</button>
     <button class="nav-item" data-page="toolbar" type="button"><span data-ic="sliders"></span>工具条设置</button>
+    <button class="nav-item" data-page="ext" type="button"><span data-ic="zap"></span>扩展管理</button>
     <button class="nav-item" data-page="general" type="button"><span data-ic="info"></span>常规设置</button>
     <div class="nav-foot muted">所有修改即时生效并自动保存</div>
   </aside>
@@ -251,6 +252,78 @@
         <h2>工具条动作 <button id="addAction" class="btn btn-sm btn-primary" type="button">＋ 添加动作</button></h2>
         <div id="actionForm"></div>
         <div id="actions"></div>
+      </section>
+    </section>
+
+    <!-- ============ 扩展管理 ============ -->
+    <section class="page" id="page-ext">
+      <div class="page-head">
+        <h2>扩展管理</h2>
+        <p class="muted">每个工具独立成扩展包，存放在用户目录，安装、改代码或改参数后热生效，不需要重新编译客户端。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">让 AI 帮你写扩展（零代码闭环）</div>
+        <div class="hint">点「复制 AI 开发规范」→ 发给任意 AI 并说「按这个规范帮我写一个 XXX 工具」→ 把 AI 返回的 JSON 粘到下方框里 → 点「安装 / 热更新」。同一 id 再次安装只更新工具，不动你的参数和密钥。</div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-sm btn-primary" id="extCopyGuide" type="button">复制 AI 开发规范</button>
+          <span class="muted" style="font-size:12px">脚本为同步写法，网络与 AI 接口直接返回结果，不用写 async/await。</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">粘贴代码安装 / 新建 / 热更新</div>
+        <div class="row" style="flex-wrap:wrap">
+          <select id="extTpl" style="flex:1;min-width:220px"></select>
+          <button class="btn btn-sm" id="extLoadTpl" type="button">填入示例</button>
+        </div>
+        <div class="field">
+          <label>扩展清单 manifest.json（JSON 格式，可含内联 script）</label>
+          <textarea id="extManifestText" style="min-height:220px;font-family:Consolas,monospace;font-size:12px" spellcheck="false"></textarea>
+        </div>
+        <details class="field">
+          <summary class="muted" style="cursor:pointer;font-size:12px">外置脚本 main.js（可选；仅当清单动作用 entry 且没有内联 script 时填写，模板 4 已填好）</summary>
+          <textarea id="extMainJsText" style="min-height:150px;margin-top:8px;font-family:Consolas,monospace;font-size:12px" spellcheck="false"></textarea>
+        </details>
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-sm btn-primary" id="extInstallInline" type="button">安装 / 热更新这个扩展</button>
+          <span id="extInstallStatus" class="muted" style="font-size:12px"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">从文件 / 文件夹 / 网址导入</div>
+        <div class="field">
+          <label>本地 zip 或 .clipext 扩展包路径</label>
+          <div class="row">
+            <input type="text" id="extZipPath" style="flex:1" placeholder="粘贴压缩包完整路径，例如 D:\Downloads\my-ext.zip">
+            <button class="btn btn-sm" id="extImportZipBtn" type="button">导入压缩包</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>本地扩展文件夹路径（可直接拷贝改代码后覆盖导入，也可在扩展目录里原地改 main.js 立即生效）</label>
+          <div class="row">
+            <input type="text" id="extFolderPath" style="flex:1" placeholder="粘贴文件夹完整路径（内含 manifest.json）">
+            <button class="btn btn-sm" id="extImportFolderBtn" type="button">导入文件夹</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>远程扩展包地址（https:// 直链，安装后支持「按来源更新」）</label>
+          <div class="row">
+            <input type="text" id="extUrlInput" style="flex:1" placeholder="https://.../my-extension.zip">
+            <button class="btn btn-sm" id="extInstallUrlBtn" type="button">从 URL 安装</button>
+          </div>
+        </div>
+      </div>
+
+      <section>
+        <h2>已安装扩展
+          <button class="btn btn-sm" id="extReload" type="button">重新扫描</button>
+          <button class="btn btn-sm" id="extOpenDir" type="button">打开扩展目录</button>
+          <button class="btn btn-sm" id="extRestoreBuiltin" type="button">恢复内置 AI 写作</button>
+        </h2>
+        <div id="extSummary" class="hint" style="margin-bottom:8px"></div>
+        <div id="extList"></div>
       </section>
     </section>
 
@@ -360,6 +433,7 @@
   </main>
 </div>
 <script src="icons.js"></script>
+<script src="js/ext_settings.js"></script>
 <script src="js/settings.js"></script>
 </body>
 </html>

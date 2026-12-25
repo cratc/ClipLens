@@ -31,7 +31,7 @@ pub struct AiSession {
     pub cancel: Arc<AtomicBool>,
 }
 
-fn resolve_provider(cfg: &Config, id: &str) -> Option<Provider> {
+pub(crate) fn resolve_provider(cfg: &Config, id: &str) -> Option<Provider> {
     if !id.is_empty() {
         if let Some(p) = cfg.providers.iter().find(|p| p.id == id && p.enabled) {
             return Some(p.clone());
