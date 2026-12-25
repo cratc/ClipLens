@@ -743,6 +743,58 @@ $('openConfig').onclick = () => invoke('open_config_file');
 $('reload').onclick = load;
 $('resetDefaults').onclick = resetDefaults;
 
+$('exportConfigBtn').onclick = async () => {
+  const btn = $('exportConfigBtn');
+  const out = $('backupResult');
+  btn.disabled = true;
+  $('restartRow').style.display = 'none';
+  out.style.display = 'block';
+  out.style.color = '';
+  out.textContent = '正在等待选择保存位置…';
+  try {
+    const p = await invoke('export_config_zip');
+    if (p) {
+      out.textContent = '导出成功：' + p + '（已剔除全部 API Key 与 Token，换机导入后按需补填密钥即可）';
+    } else {
+      out.textContent = '已取消导出。';
+    }
+  } catch (e) {
+    out.style.color = 'var(--danger)';
+    out.textContent = '导出失败：' + String(e);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('importConfigBtn').onclick = async () => {
+  if (!confirm('确定导入配置包吗？\n\n导入前会自动备份当前配置与扩展；本机已填写的 API Key / 密钥会保留。导入完成后重启 ClipLens 生效。')) return;
+  const btn = $('importConfigBtn');
+  const out = $('backupResult');
+  btn.disabled = true;
+  out.style.display = 'block';
+  out.style.color = '';
+  out.textContent = '请在弹出的窗口中选择要导入的 .zip 配置包…';
+  try {
+    const res = await invoke('import_config_zip');
+    if (res) {
+      out.textContent = '已恢复 ' + res.fileCount + ' 个文件。导入前的配置已备份到：' + res.backupDir + '\n请点击下方按钮重启后使用（重启后请确认 API Key / 扩展 Token 已就绪）。';
+      $('restartRow').style.display = 'block';
+      await load();
+    } else {
+      out.textContent = '已取消导入。';
+    }
+  } catch (e) {
+    out.style.color = 'var(--danger)';
+    out.textContent = '导入失败（未改动当前配置）：' + String(e);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('restartNowBtn').onclick = () => {
+  invoke('restart_cliplens').catch((e) => alert('重启失败：' + e));
+};
+
 listen('config-updated', () => {
   if (formOpen) return;
   if (Date.now() - lastSavedAt < 1500) return;

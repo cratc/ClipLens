@@ -132,6 +132,11 @@ pub fn ensure_bubble(app: &tauri::AppHandle) -> Option<WebviewWindow> {
     Some(w)
 }
 
+#[tauri::command]
+pub async fn open_settings(app: tauri::AppHandle) {
+    ensure_settings(&app);
+}
+
 pub fn ensure_settings(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.show();

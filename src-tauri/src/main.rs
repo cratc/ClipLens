@@ -2,6 +2,7 @@
 
 mod actions;
 mod ai;
+mod backup;
 mod clipboard;
 mod config;
 mod diag;
@@ -93,6 +94,9 @@ fn main() {
             actions::test_translate,
             actions::get_userscript,
             actions::diag_log,
+            backup::export_config_zip,
+            backup::import_config_zip,
+            backup::restart_cliplens,
             win::toolbar_show,
             win::toolbar_hide,
             win::toolbar_take,
@@ -100,6 +104,7 @@ fn main() {
             win::bubble_hide,
             win::bubble_pin,
             win::bubble_ready,
+            win::open_settings,
             ai::ai_get_session,
             ai::ai_ready,
             ai::ai_send,

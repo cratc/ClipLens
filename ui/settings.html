@@ -425,6 +425,21 @@
           <label class="check"><input type="checkbox" id="autoStart"> 开机自启</label>
         </div>
       </div>
+      <div class="card">
+        <div class="card-title">配置备份与恢复（手动导出 / 导入）</div>
+        <div class="hint" style="margin-bottom:10px;line-height:1.6">
+          导出一个 zip 备份包（含主设置、扩展启停状态与扩展源码，<b>不含</b> AI Key、百度密钥与扩展 Token），可自行拷到 NAS 或同步盘。<br>
+          导入前会自动备份当前配置；包内为空的密钥会自动保留本机已填写的值。导入后需重启 ClipLens 完全生效。
+        </div>
+        <div style="display:flex;gap:10px;align-items:center">
+          <button class="btn btn-sm btn-primary" id="exportConfigBtn" type="button">导出配置包</button>
+          <button class="btn btn-sm" id="importConfigBtn" type="button">导入配置包</button>
+        </div>
+        <div id="backupResult" class="hint" style="margin-top:10px;display:none;word-break:break-all"></div>
+        <div id="restartRow" style="margin-top:10px;display:none">
+          <button class="btn btn-sm btn-primary" id="restartNowBtn" type="button">立即重启 ClipLens 生效</button>
+        </div>
+      </div>
       <div class="danger-zone">
         <button class="btn btn-sm btn-danger" id="resetDefaults" type="button">恢复默认设置</button>
         <span class="muted">仅重置工具条外观与常规参数，不会删除 AI 服务商、动作和快译凭据。</span>
