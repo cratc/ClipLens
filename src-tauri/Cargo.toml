@@ -1,7 +1,8 @@
 [package]
 name = "cliplens"
 version = "0.2.0"
-description = "ClipLens - selection toolbar with AI"
+description = "ClipLens - selection toolbar with AI and hot-reloadable QuickJS extensions"
+license = "MIT"
 edition = "2021"
 
 [build-dependencies]
