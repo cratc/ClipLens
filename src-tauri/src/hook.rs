@@ -120,14 +120,14 @@ fn dist(a: POINT, b: POINT) -> f64 {
 
 pub fn hide_toolbar() {
     if let Some(w) = app().get_webview_window("toolbar") {
-        let _ = w.hide();
+        crate::win::hide_win32(&w);
     }
     TOOLBAR_VISIBLE.store(false, Ordering::Relaxed);
 }
 
 pub fn hide_bubble() {
     if let Some(w) = app().get_webview_window("bubble") {
-        let _ = w.hide();
+        crate::win::hide_win32(&w);
     }
     BUBBLE_VISIBLE.store(false, Ordering::Relaxed);
     BUBBLE_PINNED.store(false, Ordering::Relaxed);
@@ -170,7 +170,8 @@ fn worker(rx: std::sync::mpsc::Receiver<HookEvent>) {
                 // otherwise the stale rect from a previously hidden toolbar suppresses
                 // the next selections in the same area.
                 let in_ours = (tb_vis && rect_contains(&g.toolbar, p.x, p.y))
-                    || (bb_vis && rect_contains(&g.bubble, p.x, p.y));
+                    || (bb_vis && rect_contains(&g.bubble, p.x, p.y))
+                    || point_on_own_window(p);
                 last_up = Some((p, Instant::now()));
                 if !in_ours && (is_drag || is_dbl) {
                     diag::log(format!(
@@ -216,6 +217,20 @@ fn worker(rx: std::sync::mpsc::Receiver<HookEvent>) {
                 }
             }
         }
+    }
+}
+
+/// Mouse interaction inside any of our own windows (memo / settings / AI / toolbar) must not
+/// trigger external text capture or simulated Ctrl+C (which interrupts window dragging).
+fn point_on_own_window(p: POINT) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(p);
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        pid == std::process::id()
     }
 }
 
@@ -340,7 +355,16 @@ fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
         *state().pending_app.lock().unwrap() = exe.clone();
         let mut actions: Vec<serde_json::Value> = cfg.actions.iter()
             .filter(|a| a.enabled)
-            .map(|a| serde_json::to_value(a).unwrap_or_default())
+            .map(|a| {
+                let mut v = serde_json::to_value(a).unwrap_or_default();
+                if a.kind == "builtin" && a.builtin == "speak" && crate::tts::is_speaking() {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("icon".into(), serde_json::Value::String("svg:volume-stop".into()));
+                        obj.insert("name".into(), serde_json::Value::String("停止朗读".into()));
+                    }
+                }
+                v
+            })
             .collect();
         actions.extend(crate::ext::toolbar_items(&text, &exe));
         let st = &cfg.settings;

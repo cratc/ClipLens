@@ -36,6 +36,8 @@ pub struct AppState {
     pub pending_app: Mutex<String>,
     pub pending_toolbar: Mutex<Option<serde_json::Value>>,
     pub pending_bubble: Mutex<Option<serde_json::Value>>,
+    pub pending_memos: Mutex<HashMap<String, String>>,
+    pub memo_slots: Mutex<HashMap<String, usize>>,
     pub sessions: Mutex<HashMap<String, AiSession>>,
     pub http: reqwest::Client,
     pub counter: AtomicU64,

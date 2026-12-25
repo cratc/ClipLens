@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -21,6 +21,17 @@ pub fn no_activate(w: &WebviewWindow) {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE as isize | WS_EX_TOOLWINDOW as isize);
             SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Hide a popup via Win32 SW_HIDE. Must pair with our Win32 show path:
+/// Tauri `w.hide()` checks tao's cached VISIBLE flag (which raw Win32 SetWindowPos
+/// bypasses), computes diff==empty and skips hiding altogether.
+pub fn hide_win32(w: &WebviewWindow) {
+    if let Ok(hwnd) = w.hwnd() {
+        unsafe {
+            ShowWindow(hwnd.0 as _, SW_HIDE);
         }
     }
 }
@@ -278,4 +289,122 @@ pub fn bubble_pin(pinned: bool) {
 pub fn bubble_ready() -> Option<serde_json::Value> {
     BUBBLE_LOADED.store(true, Ordering::Relaxed);
     state().pending_bubble.lock().unwrap().clone()
+}
+
+static MEMO_CLAMPING: AtomicBool = AtomicBool::new(false);
+
+/// Show a window at an exact physical rectangle without activating it.
+pub fn place_and_show_no_activate(w: &WebviewWindow, x: i32, y: i32, pw: i32, ph: i32) {
+    if let Ok(hwnd) = w.hwnd() {
+        unsafe {
+            let h = hwnd.0 as _;
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                x,
+                y,
+                pw.max(1),
+                ph.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+/// 创建临时备忘小窗：置顶、独立 label、右上角开始向左/向下不重叠错开、点叉真销毁、退出即无。
+/// 必须在异步上下文调用（`run_action` 为 async），不能在同步主线程 command 内直接 build。
+pub fn create_memo(text: &str) -> Result<(), String> {
+    let s = scale();
+    let pw = (320.0 * s).ceil() as i32;
+    let ph = (170.0 * s).ceil() as i32;
+    let margin = (16.0 * s).ceil() as i32;
+    let gap = (12.0 * s).ceil() as i32;
+
+    let anchor = GEOM.lock().unwrap().anchor;
+    let wa = work_area(anchor);
+
+    // 复用已释放的最小槽位，保证关闭某些窗口后新窗仍错开、不叠在现存窗口上
+    let (slot, label) = {
+        let used = state().memo_slots.lock().unwrap();
+        let mut sl = 0usize;
+        while used.values().any(|&v| v == sl) {
+            sl += 1;
+        }
+        drop(used);
+        let lbl = format!("memo-{}", state().counter.fetch_add(1, Ordering::Relaxed));
+        state().memo_slots.lock().unwrap().insert(lbl.clone(), sl);
+        (sl, lbl)
+    };
+
+    let avail_w = (wa.right - wa.left - 2 * margin).max(pw);
+    let cols = ((avail_w + gap) / (pw + gap)).max(1) as usize;
+    let col = slot % cols;
+    let row = slot / cols;
+    let mut x = wa.right - margin - pw - (col as i32) * (pw + gap);
+    let mut y = wa.top + margin + (row as i32) * (ph + gap);
+    // 极端多开排满屏幕高度时，阶梯微调且限制在工作区内，绝不越界
+    if y + ph > wa.bottom - margin {
+        x = wa.right - margin - pw - (((slot * 28) % 280) as i32);
+        y = wa.top + margin + (((slot * 32) % 220) as i32);
+    }
+    x = x.clamp(wa.left + 2, (wa.right - pw - 2).max(wa.left + 2));
+    y = y.clamp(wa.top + 2, (wa.bottom - ph - 2).max(wa.top + 2));
+
+    state().pending_memos.lock().unwrap().insert(label.clone(), text.to_string());
+
+    let w = match WebviewWindowBuilder::new(app(), &label, WebviewUrl::App("memo.html".into()))
+        .title("ClipLens 临时备忘")
+        .inner_size(320.0, 170.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .visible(false)
+        .focused(false)
+        .build()
+    {
+        Ok(w) => w,
+        Err(e) => {
+            state().memo_slots.lock().unwrap().remove(&label);
+            state().pending_memos.lock().unwrap().remove(&label);
+            return Err(format!("创建备忘窗口失败：{e}"));
+        }
+    };
+
+    no_activate(&w);
+    place_and_show_no_activate(&w, x, y, pw, ph);
+    crate::diag::log(format!("memo created label={label} slot={slot} pos=({x},{y})"));
+
+    let lbl_move = label.clone();
+    let w_move = w.clone();
+    w.on_window_event(move |ev| match ev {
+        tauri::WindowEvent::Moved(pos) => {
+            if MEMO_CLAMPING.load(Ordering::Relaxed) {
+                return;
+            }
+            MEMO_CLAMPING.store(true, Ordering::Relaxed);
+            let wa = work_area(POINT { x: pos.x + 40, y: pos.y + 16 });
+            let nx = pos.x.clamp(wa.left, (wa.right - pw).max(wa.left));
+            let ny = pos.y.clamp(wa.top, (wa.bottom - ph).max(wa.top));
+            if nx != pos.x || ny != pos.y {
+                let _ = w_move.set_position(tauri::PhysicalPosition::new(nx, ny));
+            }
+            MEMO_CLAMPING.store(false, Ordering::Relaxed);
+        }
+        tauri::WindowEvent::Destroyed => {
+            state().memo_slots.lock().unwrap().remove(&lbl_move);
+            state().pending_memos.lock().unwrap().remove(&lbl_move);
+            crate::diag::log(format!("memo destroyed label={lbl_move}"));
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn memo_take(label: String) -> Option<String> {
+    state().pending_memos.lock().unwrap().remove(&label)
 }

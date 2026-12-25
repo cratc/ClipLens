@@ -182,10 +182,26 @@ pub fn default_actions() -> Vec<Action> {
         { "id": "char-count", "name": "字数", "icon": "svg:hash", "type": "builtin", "builtin": "char-count" },
         { "id": "append-clipboard", "name": "追加", "icon": "svg:paperclip", "type": "builtin", "builtin": "append-clipboard" },
         { "id": "open-link", "name": "打开链接", "icon": "svg:link", "type": "builtin", "builtin": "open-link" },
+        { "id": "speak", "name": "朗读", "icon": "svg:volume", "type": "builtin", "builtin": "speak", "enabled": false },
+        { "id": "memo", "name": "备忘", "icon": "svg:note", "type": "builtin", "builtin": "memo", "enabled": false },
         { "id": "everything-search", "name": "Everything", "icon": "svg:search", "type": "command",
           "command": "C:\\Program Files\\Everything\\Everything.exe", "args": ["-search", "{{text}}"] }
     ]);
     serde_json::from_value(v).unwrap()
+}
+
+/// 内置小工具默认停用、按需勾选；老配置升级时自动补齐缺失的内置动作（幂等）。
+fn ensure_builtin_actions(cfg: &mut Config) -> bool {
+    let mut changed = false;
+    for probe in default_actions().into_iter().filter(|a| {
+        matches!(a.builtin.as_str(), "speak" | "memo")
+    }) {
+        if !cfg.actions.iter().any(|a| a.kind == "builtin" && a.builtin == probe.builtin) {
+            cfg.actions.push(probe);
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn default_config() -> Config {
@@ -207,7 +223,12 @@ pub fn load_or_create(path: &Path) -> Config {
     if path.exists() {
         if let Ok(s) = std::fs::read_to_string(path) {
             match serde_json::from_str::<Config>(&s) {
-                Ok(c) => return c,
+                Ok(mut c) => {
+                    if ensure_builtin_actions(&mut c) {
+                        save_to(path, &c);
+                    }
+                    return c;
+                }
                 Err(e) => {
                     let bad = path.with_extension("invalid.json");
                     let _ = std::fs::write(&bad, &s);
@@ -255,4 +276,37 @@ pub fn spawn_watcher(path: PathBuf) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_migrates_speak_and_memo_disabled_once() {
+        let dir = std::env::temp_dir().join(format!("cliplens-cfg-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        let mut legacy = default_config();
+        legacy.actions.retain(|a| a.builtin != "speak" && a.builtin != "memo");
+        legacy.providers[0].api_key = "keep-key".into();
+        std::fs::write(&p, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        let c1 = load_or_create(&p);
+        assert!(c1.actions.iter().any(|a| a.builtin == "speak" && !a.enabled));
+        assert!(c1.actions.iter().any(|a| a.builtin == "memo" && !a.enabled));
+        assert_eq!(c1.providers[0].api_key, "keep-key");
+
+        // 若用户手动勾选启用后再次启动，不得覆盖其 enabled 或重复追加
+        let mut c_mod = c1.clone();
+        for a in &mut c_mod.actions {
+            if a.builtin == "speak" { a.enabled = true; }
+        }
+        save_to(&p, &c_mod);
+        let c2 = load_or_create(&p);
+        assert_eq!(c2.actions.iter().filter(|a| a.builtin == "speak").count(), 1);
+        assert!(c2.actions.iter().any(|a| a.builtin == "speak" && a.enabled));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -83,7 +83,7 @@ pub async fn show_toast(text: String) {
 #[tauri::command]
 pub async fn run_action(id: String, writing: Option<bool>) -> Result<(), String> {
     crate::diag::log(format!("run_action start id={id}"));
-    let text = state().pending_text.lock().unwrap().clone().ok_or("没有选中文本")?;
+    let text_opt = state().pending_text.lock().unwrap().clone();
     let cfg = state().config.lock().unwrap().clone();
     let action = if writing == Some(true) {
         crate::config::writing_action(&id)
@@ -91,6 +91,12 @@ pub async fn run_action(id: String, writing: Option<bool>) -> Result<(), String>
         cfg.actions.iter().find(|a| a.id == id).cloned()
     }.ok_or("动作不存在")?;
     crate::hook::hide_toolbar();
+    if action.kind == "builtin" && action.builtin == "speak" {
+        let r = crate::tts::toggle_or_stop(text_opt.as_deref());
+        crate::diag::log(format!("run_action speak result={r:?}"));
+        return r;
+    }
+    let text = text_opt.ok_or("没有选中文本")?;
     let res = match action.kind.as_str() {
         "builtin" => run_builtin(&action.builtin, &text, &cfg),
         "command" => {
@@ -106,6 +112,23 @@ pub async fn run_action(id: String, writing: Option<bool>) -> Result<(), String>
         Err(e) => crate::diag::log(format!("run_action err id={id}: {e}")),
     }
     res
+}
+
+/// Test-only helper: sets pending_text when CLIPLENS_TEST_ACCEPT_INJECTED=1 is present.
+/// In normal/release user runs the env var is unset, so it always refuses.
+#[tauri::command]
+pub fn test_set_selection(text: String) -> Result<(), String> {
+    let allowed = std::env::var("CLIPLENS_TEST_ACCEPT_INJECTED").map(|v| v == "1").unwrap_or(false);
+    if !allowed {
+        return Err("测试辅助接口未启用".into());
+    }
+    *state().pending_text.lock().unwrap() = Some(text);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_pending_text() -> Option<String> {
+    state().pending_text.lock().unwrap().clone()
 }
 
 /// Diagnostic log sink for the frontend (used sparsely: selection events, show results).
@@ -146,6 +169,7 @@ pub(crate) fn run_builtin(name: &str, text: &str, cfg: &Config) -> Result<(), St
                 Err("剪贴板被占用，追加失败".into())
             }
         }
+        "memo" => crate::win::create_memo(text),
         "char-count" => {
             bubble_result("字数统计", &char_stats(text));
             Ok(())

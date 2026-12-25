@@ -11,6 +11,7 @@ mod ext_js;
 mod hook;
 mod md5;
 mod state;
+mod tts;
 mod win;
 
 use std::collections::HashMap;
@@ -46,12 +47,15 @@ fn main() {
                 pending_app: Mutex::new(String::new()),
                 pending_toolbar: Mutex::new(None),
                 pending_bubble: Mutex::new(None),
+                pending_memos: Mutex::new(HashMap::new()),
+                memo_slots: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 http,
                 counter: AtomicU64::new(1),
             });
 
             win::create_toolbar(app.handle())?;
+            tts::create_speech_window(app.handle())?;
 
             let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
             let open_i = MenuItem::with_id(app, "openconfig", "打开配置文件", true, None::<&str>)?;
@@ -94,6 +98,8 @@ fn main() {
             actions::test_translate,
             actions::get_userscript,
             actions::diag_log,
+            actions::get_pending_text,
+            actions::test_set_selection,
             backup::export_config_zip,
             backup::import_config_zip,
             backup::restart_cliplens,
@@ -105,6 +111,10 @@ fn main() {
             win::bubble_pin,
             win::bubble_ready,
             win::open_settings,
+            win::memo_take,
+            tts::speech_ready,
+            tts::speech_state,
+            tts::speak_status,
             ai::ai_get_session,
             ai::ai_ready,
             ai::ai_send,

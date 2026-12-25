@@ -214,6 +214,8 @@ const BUILTINS = [
   ['append-clipboard', '追加剪贴板'],
   ['open-link', '打开链接'],
   ['quick-translate', '快速翻译（免Key）'],
+  ['speak', '朗读（本地离线语音）'],
+  ['memo', '临时备忘（置顶小窗）'],
 ];
 
 function renderActions() {
