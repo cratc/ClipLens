@@ -1,7 +1,7 @@
 {
   "id": "web-search",
   "name": "网页搜索",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "icon": "svg:search",
   "builtin": false,
   "description": "把选中的文字用指定搜索引擎打开。工具条显示「搜索 ▾」，点击展开二级菜单再选具体引擎。可在扩展清单里直接增删或修改网址模板。",
@@ -20,50 +20,62 @@
         {
           "id": "search-baidu",
           "title": "百度",
-          "icon": "svg:search",
+          "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAHQ0lEQVR42u1b6XMURRTfT/wvIopCOAPIEYQIyhExgAhFBRWJBJAAkcMKBUJZSAWR+1BBBaG4AuEQSDSKKCIeQLiCKHtfYe97d57z2izs7PbMds9ONquhq96Hrdk30+/X3e9unS5tAEB3kepEahHJB//94WuXBWXqrpMb4sNuIm0WKQH/35Fol7EbTfhG6DqjUQJCOypdbWxOPfOJLghAguiEduWg2QiFBNjxiQfGlVvg2YEGGFRihIU1Trh1J8rEf/V6BKqqHTBwhJHwT5xigc++8EI02iEg1OnaNaQmw2SJw5gyMzzR634GPdVXDw2nA4r8Bw774MkiPZV/wmQLOJyab9QWnVamDleodAJd+FQQ/r4fo/LfuBmF7r31ivxlUy2Q0BYDn06rN+E2VZp8khYtc1L5Z8+zM/EfOubXFAFNAPD7BRgw3MgkAG5xvUG6C27ejjLxIg0rNUEkUmAAnDwTYBYACf+ffvZ5+JsvhAoLgFUfPOASYONWt4R/zTo+/o82uwsLgMoFDi4BFr4r1QNvzrVz8descBYWAG+8zSfA0to2Cf/cak4AawoMAFxRHgHWbXBJ+N9b3cbFX/v+g8ICYNceL5cAe7/0Sp3y7R4uflSaBQXAndYolwDpZvDGLXZ+NKMmc7ywAMBRMYdND0yaZqXyl443M/HPX+zIvyP0x7UIUVT9hxqIOzt6nBm27fZANGUhDcYY9BliyCrA2cYg9RuH6/1ZeTFAcjge+cLhsEBM6sgXTdCjj548RwWJO0ozANDFlQtQyqdbwecTJJEcRn9yAtRtcqv2J9ADxKOWHC5XgkSctP8+3U8PBxn1hCIAX58PZl2V6qVSk4SAbNruhrJXLcQ9HjzSCLOr7HDhIpv31vhtEGZV2qFYXE1cUQQZw+tAUJDGDlX2rLqC5ZuyAAhC9uguSb9fjUA+BwrGMq+XxUVQDcC5piCzZsYVy+eYPMPKPLcffw6rA4DHuXlmgF6iEDs0xy0eMTmdpMZpkgUAzx6Pbb/yWzgvADR/H+KaV8VbNnUAoALi+dCpswEmAa7fiBBrgOZq+us2okQ3bnHD7VY203WQM3QeJZpsVQBgQpLnQ3L2PVXwaRU2xXfMnG2D1rvKQLD4C6k05HmjOgDQ2eH5UFNzUHHSPfuzndvexQbF3VR/ki/5ks0SyAKwrJYvQrPa6P75oaN8K5akM+foINy9F+N6z9r1LnUA4JZl1bZlMihfa4kwr3w6FQ0yQOuf9OMwinF3okd476+Yek+QNU5Hd5lmrkrGmlQJn6SxZWbi76ePj7e5VeUduAFAfzsb2lNnWiFO2f2o3XMRXsmOIyhYKFHie2mSBQIBIfdgqO1BgoSg6UUL/L14uZP6kWMn/JoIn6Tz32QqWLcnAfMWOagxwBJxXl6fwGRWmfMBGO4ePe6Hz/f7oL7BT8pgtPGT6HqiZ6glAKgPMCSnDUyuPJyXaCHMFr5kiU5LLw2DIjRj6QJMnGImE03Shk0ubhAwF8FaYO0UAC5dDkPf5+jOU/kMS1qOwaNqJ6B3KrcTOhWAE6cC0LOf/LbXCgAk9FBpOqHTANiyI7swWgKQVHQ005tXAIIhAd6pYTN1WgOQpOUr23JunFAFAFoEtLNKk+vRBz2xf+m1CqssAAOGG8S4w/SQkC/9XSVjjQ+fDys1Zvj6Nns8fwC0iC5ysUyoXLnADt/9ECQ2WjnR+giA3Xs8kmdDR2e+22iOpbjX4YznQ0ebSIzQ4QCgb07rA0AT1XCavXFBawBI2DvKSHZmhwGAZ16ueHHxEl+9viMASPYR8abmmAFYLZOzX74ys1J7525E9M588NUhL6FzTYG8AKCmd4AJAIwH5MLa1MnhoHl5kxWsgNYAFA02MAVBXABgYYL2sREvSNNNLTcj1P/lEwCk/Qd92gIwZ76Dyb7v3ectCAAwGtQUgJIx9MTGuFekGVc894UAwPhyi7YAyBU8iwbrIR4XUhIoceg/zJATAFjpzRUAtFaaAiDX/kpKT2kmEHOJk6ZZRH+dDYDtu6Vae+WatpwBwNKZpgBMn2VT2G5miMUytW4kKoDfnyAUDCZkAaCZUeTxeh+RIAhcAKDO0hSArTuVg5etu/hsbyoAaElCIfYGYBYAUBlrCsBthh6gqmo72B1xbgCQltU6qdlftQDw9BAxe4LZylpIfYfoYckKJ+w74CWFjaZmOuG2T+dF5bd+owsO1/tk+ZCyhdLYdN0hrjDW7LA/SMtkp9aEyVjegIgrGsRW9Ww9/Z1FuDinGSvU6QBwdR0ePxUg/nYhCY/h+PkmVXlCn6orMxZrnPT7stb9Roie5IIlDtj5qYc0QWHyAhUmFi8wm4PHCwXA1ju8L4QJDpb39io2kMpRDldpWnK6NOURbTR2kmHDA9YRV6xqg7UfukSz6CHVoV9+DWfNDimV5S5fCcOR435ihrGlHt+P38GQFwHDixo5jrrH1+a6/MXJx1dnH1+e7trX5/8BAIuWVWwZvR4AAAAASUVORK5CYII=",
           "type": "url",
           "url": "https://www.baidu.com/s?wd={{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         },
         {
           "id": "search-bing",
           "title": "必应",
-          "icon": "svg:globe",
+          "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEJUlEQVR42sXW20/TZxzHcf8EwtwmeEC0UzlJKbSVooLIM9AZaKg4piNCdvLCOAyJMZhsZBIN21yIWzZuzHS7IIMswbFM4lapiMJ0IGBPUI5rsevp92sL7Y9D7WdPDc0aws9QpOziddVv87yfJ7/TOgDr/k+8P+xXeaKz2j1qyiVr95xb84C9Sg+hEJSlpDFKT8aaBWTd9hIKi8luey+tTcAtjlBYiuwWdyniAbJWjlBYSmYr54p8wM0ZQoFPxAMyf54lFPhEPqCJBjTRxXhEPqCRBjTSxXhEPGDPj7OEAp/gnFQJIaWS3PGXr27A9TlCgU9IgFOiBMR3/MhofzaepvLJVyVAem2eUOATEtDyfHEqvf0ZUu/OIfnejGrXfU/OywU00IAGuhiP4Bw9erl4YfE01TxSOmaR0OmFoGsKWx6xqtcf26JWFCC5Okco8AmdpUfvFLX7nu8+6R6HnQ+msfVPJ2J77Hil/x/n5oFJYdgB4iszhAKf0Fm6+3rh3fnA0SPhvhfbu93Y/IjBa4+t2DDwFIInxj6hZjwqrICMyxyhwCd0VqTybd1Njz6xk8OOwO4fOhHTa0d0vxlxAyYkqScg1Y7WhBWQXuMhFPgsnl+48LCt24VNfznwap8FsQOT2KE2QqQdR7ZuZDysAFH1NKHAZ/F8Yqc36o2uqfq4hyw29Nqwnu4+/okJKZoJZOpGQfQGFA4NCpcdkFblJhT48P1vY48jan2fpXzTA9Nv21pGkKEdQ45+GIcHh6AY0ucsOyD1DEso8HnRrZVYNV4t+GjYvfEdHWLeUztyew0oGhpEqUG7/ICUUw5Cgc+Sr/B6c35G7VNt6nkTEk5PIP7kCGIVesR/rLGWDOnwrkGz/ICkCiuhwCd0Nq/RLsi5Zm3bd9WCPZctSL9gRkolvQDf/xtxpaOIkeu54wYtTg5ropYdIKy0Fu88YQaf4FzBL666/J/s7oPf25H9jQ2yOhvEn1ghrLIg8RR9BpQZsUUxijKDpiWsu4A0cxXJx00QHDUuqaiDyz/y+7TprVYXCpocyLtux4Fv7dj7hQPSGjvSz9mQctqCXRVmCE4YufJhdU5YAQEHam327UVjiC/8j0A+BtnZSUbewaHwj2kEAg41MSA3HDTAgX1fMsj8jIH4PAPhGTuSP7BC/KlRGfajOOCoHnV5X9umdpeNWRIUw5yk0mg+3OjyFnfPIRhw5Fc3DjUHAhjkfsdg/xUWWRdZSKtZiCoZd/KHTOmKXkYBRTpEv62D+5jWj2NqP0r6fVD0zIMv4GADg+yvnMiqdUJ6wdUlOusUrPh1HKTQQkID3EsHeBYCWLz5QyCADQS4ZRdd1S/9QRKqWOOXlKj9phcHsMhtYNuknzujV+WLaLHCAX+0ot9XXdzj0y4OKGhm2/JuMPmr+k24Vv4FEExq0c++paMAAAAASUVORK5CYII=",
           "type": "url",
           "url": "https://cn.bing.com/search?q={{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         },
         {
           "id": "search-google",
           "title": "谷歌",
-          "icon": "svg:globe",
+          "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9IjI0Ij48cGF0aCBkPSJNMjIuNTYgMTIuMjVjMC0uNzgtLjA3LTEuNTMtLjItMi4yNUgxMnY0LjI2aDUuOTJjLS4yNiAxLjM3LTEuMDQgMi41My0yLjIxIDMuMzF2Mi43N2gzLjU3YzIuMDgtMS45MiAzLjI4LTQuNzQgMy4yOC04LjA5eiIgZmlsbD0iIzQyODVGNCIvPjxwYXRoIGQ9Ik0xMiAyM2MyLjk3IDAgNS40Ni0uOTggNy4yOC0yLjY2bC0zLjU3LTIuNzdjLS45OC42Ni0yLjIzIDEuMDYtMy43MSAxLjA2LTIuODYgMC01LjI5LTEuOTMtNi4xNi00LjUzSDIuMTh2Mi44NEMzLjk5IDIwLjUzIDcuNyAyMyAxMiAyM3oiIGZpbGw9IiMzNEE4NTMiLz48cGF0aCBkPSJNNS44NCAxNC4wOWMtLjIyLS42Ni0uMzUtMS4zNi0uMzUtMi4wOXMuMTMtMS40My4zNS0yLjA5VjcuMDdIMi4xOEMxLjQzIDguNTUgMSAxMC4yMiAxIDEycy40MyAzLjQ1IDEuMTggNC45M2wyLjg1LTIuMjIuODEtLjYyeiIgZmlsbD0iI0ZCQkMwNSIvPjxwYXRoIGQ9Ik0xMiA1LjM4YzEuNjIgMCAzLjA2LjU2IDQuMjEgMS42NGwzLjE1LTMuMTVDMTcuNDUgMi4wOSAxNC45NyAxIDEyIDEgNy43IDEgMy45OSAzLjQ3IDIuMTggNy4wN2wzLjY2IDIuODRjLjg3LTIuNiAzLjMtNC41MyA2LjE2LTQuNTN6IiBmaWxsPSIjRUE0MzM1Ii8+PHBhdGggZD0iTTEgMWgyMnYyMkgxeiIgZmlsbD0ibm9uZSIvPjwvc3ZnPg==",
           "type": "url",
           "url": "https://www.google.com/search?q={{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         },
         {
           "id": "search-zhihu",
           "title": "知乎",
-          "icon": "svg:message",
+          "icon": "data:image/png;base64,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",
           "type": "url",
           "url": "https://www.zhihu.com/search?type=content&q={{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         },
         {
           "id": "search-bilibili",
           "title": "B站",
-          "icon": "svg:play",
+          "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABQ0lEQVR42u2XMQ6CQBBFpzDaYavhRHgJE63FK2nnBfQGxsJCbTyBwURLLbTCWR2SQRaXUZYNicVLyDL7/2c3sAPEcQwuAZjudTSQCXJCZoiXU/cJj+aeSauhrcuZ3EdixlIYwqM5XKMvCTB4mywJoTNXDCUBmjkiaqz9hfmSNAsHMIm1S6jPBFAJQ2SFXDRCv3Ih7TC1GnThIxsLpnlsyBOSJ6/SPGGLtFSAkQPzhBHQvvDBBdL94sNjokva3GulbtzfBm2Y8xDc6waaZQHLpP3qECBAIiIoYGCqFweI2L2oQABTvTiAdItkenUIwJf0KNyCYxkBeiR0oGtTAFN9/V7DfwDrAao8jDqZLklzHM+psGxzn7Qzx3HosCEJ4dkWvdqjqs13SUvmoind8qaUt+VjZI1cLZheSXucasud/x27DvAAm/Mn32vYDaAAAAAASUVORK5CYII=",
           "type": "url",
           "url": "https://search.bilibili.com/all?keyword={{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         },
         {
           "id": "search-douyin",
           "title": "抖音",
-          "icon": "svg:search",
+          "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACdUlEQVR42s2XMWgTYRTH3+LSpTe4dIkHLi5C6VKEgufi4hKXDhXbmwQpYnByUHKrQ2nETdpeFmkHy5UgOEi5waXgENDNoYc4Wa2f1mprLsnr977krvflkkvurpf0wSOQ5N7/973ve/8vAWiFytPmyXjiENJqa/riwxIOJvMgrFSFar/kfPo4zvPU9ZQr4aJWs4ZOs9FK8y1aMB2nC+kB7KaLfrBDZMpsnBpnDECxXEENLo4QgIddfDFaAIqiuYpwKTc6AAo6oOr3r1HTkS2AF1Wz0ms6zhjA+dadwNxGhHxCAGUc4foMwvwcwoP78r52AhjryPSlMEgiABKmvdv7IoSU2m+cdA8wP7+IkzDeE8CGGdQhh472CPHhakucXmMB0Co/fxQCmvtHFtGfowlTkQBeHfKDElwV71XhxoAAAfHlxnF4P2MAJPOBKPHMAe7OiaJ6/Z/k72hsICp3xD7Sa3YAr1+JonSz+aE9EcJUOA8TqMKYyGwA+InPu4cBU/8kxP0V9/OB1AC8YKl+LBUkAH/FmQPwDpT3904Lliq9C9K0dAIUVlICfHiP5cZ/6QA6yu3uD5MrdgLw85IOgDuftAVtGw1tAVkz75ZaO5CnJTghiQB4W7XgIfRuM2cX1aVnLWt+98a3Zvvnj5DfL0AupRHx1lbZfgiCRtOoH6Hu/sVi40geVbp81HvowM24N2r3D7S1lzhwUOu5eILVR9+GhmH0FyefaIsbcCXJb4roLxTUa8hKm/wQ7CJj7LTd1o7vkJQFuJz0R03/v2U0AWV+sml/PUFKBrfEVdvTpAYEsOM8oMAF+S5Il1vn4s+pB2ENUdj2xE8AEXLTs55JCqoAAAAASUVORK5CYII=",
           "type": "url",
           "url": "https://www.douyin.com/search/{{text}}",
-          "requirements": ["text"]
+          "requirements": [
+            "text"
+          ]
         }
       ]
     }

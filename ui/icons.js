@@ -81,16 +81,31 @@
     return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
   }
 
-  /** 渲染图标到容器：内置图标走 SVG，旧 emoji / 单字按纯文本显示。 */
+  /** 渲染图标到容器：内置图标走 SVG；data:image/... 内嵌位图/矢量走 <img>（如网站 favicon）；其余按纯文本显示。 */
   function render(el, value, cls) {
-    const name = nameOf(value);
-    if (name) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    const isImg = raw.startsWith('data:image/');
+    const name = isImg ? null : nameOf(value);
+    if (isImg) {
+      el.innerHTML = '';
+      const im = document.createElement('img');
+      im.src = raw;
+      im.alt = '';
+      im.className = ('ic-img' + (cls ? ' ' + cls : ''));
+      im.style.width = '16px';
+      im.style.height = '16px';
+      im.style.objectFit = 'contain';
+      im.style.display = 'block';
+      im.style.borderRadius = '2px';
+      el.appendChild(im);
+    } else if (name) {
       el.innerHTML = svg(name, cls);
     } else {
-      el.textContent = (value && String(value).trim()) || '•';
+      el.textContent = raw || '•';
     }
     el.classList.toggle('is-svg', !!name);
-    el.classList.toggle('is-text', !name);
+    el.classList.toggle('is-img', isImg);
+    el.classList.toggle('is-text', !name && !isImg);
   }
 
   window.CLICONS = { names: NAMES, label: (n) => (ICONS[n] ? ICONS[n][0] : n), svg, render, nameOf, esc };
