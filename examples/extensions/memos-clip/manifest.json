@@ -1,0 +1,59 @@
+{
+  "id": "memos-clip",
+  "name": "存到 Memos",
+  "version": "1.0.0",
+  "icon": "svg:bookmark",
+  "description": "把选中的文字一键转存到自建 Memos 笔记（支持标签、可见性设置与新旧 API 自动兼容）",
+  "timeoutMs": 30000,
+  "memoryMb": 32,
+  "permissions": {
+    "network": true,
+    "clipboard": false,
+    "openUrl": false,
+    "open_url": false,
+    "shell": false
+  },
+  "options": [
+    {
+      "id": "url",
+      "label": "Memos 地址",
+      "type": "string",
+      "default": "",
+      "description": "你的 Memos 站点根地址，例如 https://memos.example.com 或 http://192.168.1.10:5230（末尾斜杠会自动去掉）"
+    },
+    {
+      "id": "token",
+      "label": "Access Token（访问令牌）",
+      "type": "secret",
+      "default": "",
+      "description": "在 Memos 网页 → 设置/我的账户 → Access Tokens 中生成；留空点保存不会清空已存的密钥，输入 __CLEAR__ 可清除"
+    },
+    {
+      "id": "tag",
+      "label": "自动附加标签",
+      "type": "string",
+      "default": "剪藏",
+      "description": "自动加在正文开头的 #标签（不需要带 #，空格会自动去掉）；留空则不加标签"
+    },
+    {
+      "id": "visibility",
+      "label": "笔记可见性",
+      "type": "select",
+      "options": ["PRIVATE", "PROTECTED", "PUBLIC"],
+      "valueLabels": ["私有 PRIVATE", "仅登录可见 PROTECTED", "公开 PUBLIC"],
+      "default": "PRIVATE"
+    }
+  ],
+  "actions": [
+    {
+      "id": "save",
+      "title": "存 Memos",
+      "icon": "svg:bookmark",
+      "type": "js",
+      "scriptFile": "main.js",
+      "entry": "saveMemo",
+      "after": "none",
+      "requirements": ["text"]
+    }
+  ]
+}
