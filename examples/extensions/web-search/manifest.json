@@ -1,0 +1,71 @@
+{
+  "id": "web-search",
+  "name": "网页搜索",
+  "version": "1.0.0",
+  "icon": "svg:search",
+  "builtin": false,
+  "description": "把选中的文字用指定搜索引擎打开。工具条显示「搜索 ▾」，点击展开二级菜单再选具体引擎。可在扩展清单里直接增删或修改网址模板。",
+  "permissions": {
+    "network": false,
+    "clipboard": true,
+    "openUrl": true,
+    "shell": false
+  },
+  "actions": [
+    {
+      "id": "web-search-group",
+      "title": "搜索",
+      "icon": "svg:search",
+      "submenu": [
+        {
+          "id": "search-baidu",
+          "title": "百度",
+          "icon": "svg:search",
+          "type": "url",
+          "url": "https://www.baidu.com/s?wd={{text}}",
+          "requirements": ["text"]
+        },
+        {
+          "id": "search-bing",
+          "title": "必应",
+          "icon": "svg:globe",
+          "type": "url",
+          "url": "https://cn.bing.com/search?q={{text}}",
+          "requirements": ["text"]
+        },
+        {
+          "id": "search-google",
+          "title": "谷歌",
+          "icon": "svg:globe",
+          "type": "url",
+          "url": "https://www.google.com/search?q={{text}}",
+          "requirements": ["text"]
+        },
+        {
+          "id": "search-zhihu",
+          "title": "知乎",
+          "icon": "svg:message",
+          "type": "url",
+          "url": "https://www.zhihu.com/search?type=content&q={{text}}",
+          "requirements": ["text"]
+        },
+        {
+          "id": "search-bilibili",
+          "title": "B站",
+          "icon": "svg:play",
+          "type": "url",
+          "url": "https://search.bilibili.com/all?keyword={{text}}",
+          "requirements": ["text"]
+        },
+        {
+          "id": "search-douyin",
+          "title": "抖音",
+          "icon": "svg:search",
+          "type": "url",
+          "url": "https://www.douyin.com/search/{{text}}",
+          "requirements": ["text"]
+        }
+      ]
+    }
+  ]
+}

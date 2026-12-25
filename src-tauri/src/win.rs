@@ -25,6 +25,27 @@ pub fn no_activate(w: &WebviewWindow) {
     }
 }
 
+/// Show an already-positioned window without activating it.
+/// Never use Tauri `w.show()` for passive popups: tao drops MARKER_DONT_FOCUS
+/// after creation and falls back to ShowWindow(SW_SHOW), stealing foreground
+/// focus from browsers (which dismisses Edge's native selection mini menu).
+pub fn show_no_activate(w: &WebviewWindow) {
+    if let Ok(hwnd) = w.hwnd() {
+        unsafe {
+            let h = hwnd.0 as _;
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
 fn work_area(pt: POINT) -> RECT {
     unsafe {
         let m = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -198,7 +219,7 @@ pub fn toolbar_show(width: f64, height: f64, base_height: Option<f64>) -> Result
     ));
     let _ = w.set_size(tauri::PhysicalSize::new(pw.max(1) as u32, ph.max(1) as u32));
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
-    let _ = w.show();
+    show_no_activate(&w);
     GEOM.lock().unwrap().toolbar = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
     TOOLBAR_VISIBLE.store(true, Ordering::Relaxed);
     if base_height.is_none() {
@@ -231,7 +252,7 @@ pub fn bubble_show(width: f64, height: f64) -> Result<(), String> {
     let (x, y) = place_mode(anchor, pw, ph, off, pos);
     let _ = w.set_size(tauri::PhysicalSize::new(pw.max(1) as u32, ph.max(1) as u32));
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
-    let _ = w.show();
+    show_no_activate(&w);
     GEOM.lock().unwrap().bubble = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
     BUBBLE_VISIBLE.store(true, Ordering::Relaxed);
     *state().pending_bubble.lock().unwrap() = None;
