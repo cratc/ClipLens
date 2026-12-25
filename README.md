@@ -1,0 +1,216 @@
+# ClipLens
+
+Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光标旁弹出工具条，一键复制、翻译、解释、问 AI 或执行自定义命令。
+
+- 技术栈：Tauri 2 + Rust 后端 + 原生 HTML/CSS/JS 前端（WebView2 渲染）
+- 数据全部在本机，无账号、无云同步
+- 版本：v0.1.2（2026-12-24 修复点击工具条动作后应用假死、划词不再弹出）
+
+---
+
+## 一、系统要求
+
+| 项目 | 要求 |
+| --- | --- |
+| 系统 | Windows 10（1809 及以上）或 Windows 11，64 位 |
+| 运行时 | Microsoft Edge WebView2 Runtime（Win11 自带；Win10 一般已装，缺失时从微软官网安装 Evergreen 版） |
+| 权限 | 普通用户权限即可安装与使用（NSIS 安装模式为 currentUser） |
+
+---
+
+## 二、安装
+
+**方式 A：安装包（推荐）**
+1. 运行 `src-tauri/target/release/bundle/nsis/ClipLens_0.1.2_x64-setup.exe`
+2. 免管理员，默认装到 `%LOCALAPPDATA%\ClipLens`，并在开始菜单创建快捷方式（不创建桌面快捷方式，需要的话可自行从开始菜单拖出）
+3. 启动后托盘出现图标即表示划词监听已开始
+
+**方式 B：便携版**
+- 直接运行 `src-tauri/target/release/cliplens.exe`（或打包产出的 zip 解压后运行），不写系统目录。
+
+卸载：通过「设置 → 应用 → 安装的应用」卸载 ClipLens。配置不会被自动删除，需要彻底清理时手动删除 `%APPDATA%\ClipLens\`。
+
+---
+
+## 三、首次设置（配置 AI）
+
+1. 左键单击托盘图标（或右键 →「设置」）打开设置页。
+2. 「AI 服务商」里默认已有一条 **DeepSeek**：
+   - 点「编辑」填入你的 API Key（保存后仅存在本机 `config.json`）
+   - 模型默认 `deepseek-chat`、`deepseek-reasoner`，可自行增删
+3. 保存后立即生效，无需重启。
+4. 如果你用的是中转站或其他 OpenAI 兼容接口：新建服务商，填写 Base URL（例如 `https://xxx.com/v1`）、API Key、模型名即可。
+
+> 没有 API Key 也能用内置动作（复制、字数、追加剪贴板、打开链接等），只有「翻译 / 解释 / 问AI」这类 `ai` 动作需要服务商。
+
+---
+
+## 四、使用方式
+
+- **触发**：按住鼠标拖选文字（位移 ≥ 6px）后松开，或双击选中一个词（两次点击间隔 ≤ 450ms、位移 ≤ 8px），工具条会在选区附近弹出，且**不抢焦点、不破坏选区**。
+- **关闭**：点击工具条外部 / 鼠标移出超过设定距离（默认 220px）/ 按 Esc。
+- **不触发**：黑名单进程内不会弹出（默认含终端、PowerShell、远程桌面、KeePass，防止模拟 Ctrl+C 误中断命令或泄露密码）。
+
+### 默认动作
+
+| 按钮 | 类型 | 说明 |
+| --- | --- | --- |
+| 复制 | builtin | 把选中文本写入剪贴板，弹 toast 提示 |
+| 翻译 | ai | AI 翻译（中文↔英文），流式输出 |
+| 解释 | ai | AI 简要解释选中内容 |
+| 问AI | ai | 打开 AI 对话窗，基于选中文本自由追问 |
+| 快译 | builtin | 机器翻译：首选百度翻译开放平台，失败可回退免 Key 接口（默认 Google gtx，可替换） |
+| 字数 | builtin | 气泡显示中文字数、总字符、英文单词、数字、标点、行数 |
+| 追加 | builtin | 把选中文本追加到已有剪贴板内容末尾（换行分隔） |
+| 打开链接 | builtin | 选中内容像网址时用默认浏览器打开 |
+| Everything | command | 调用 Everything 搜索选中文本；路径按本机安装位置在设置页修改 |
+
+### AI 对话窗口
+
+- 流式输出，思考模型（如 `deepseek-reasoner`）的思考链会折叠展示
+- 支持多轮追问、停止生成（保留已生成内容）、切换模型后重新生成、复制结果、窗口置顶
+- Markdown 渲染：标题、粗体、行内代码、代码块（带复制按钮）、列表、链接
+- 关闭窗口即清理该次会话
+
+### 剪贴板的处理
+
+- 读取选中文本可能临时模拟 `Ctrl+C`；ClipLens 会先对剪贴板做快照（文本、HTML、RTF、DIB 图片等），动作完成或隐藏后**仅在剪贴板未被其他程序改动时**还原，不会污染你原本复制的内容。
+- GDI 对象格式（EMF/图元文件、纯位图句柄等）无法按字节无损快照，会被跳过；从 Word/WPS 复制的文本（含 EMF 预览图）仍可正常划词，还原后文本/HTML/RTF 保留，仅该 GDI 预览格式不保留。若剪贴板**只有**这类格式（例如只复制了一张老式位图），本次划词会直接跳过以免清空你的剪贴板。
+
+---
+
+## 五、配置文件说明
+
+位置：`%APPDATA%\ClipLens\config.json`（可在托盘菜单或设置页「打开配置文件」直达）。
+
+- 修改保存后 **2 秒内热重载**，无需重启；写坏的 JSON 会被拦截并备份为 `config.invalid.json`，设置页顶部出现红色横幅提示，旧配置继续生效。
+- 设置页「保存」会以原子写入方式落盘。
+
+### 结构示例
+
+```json
+{
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKey": "sk-...",
+      "models": ["deepseek-chat", "deepseek-reasoner"],
+      "enabled": true
+    }
+  ],
+  "actions": [
+    { "id": "copy", "name": "复制", "icon": "📋", "type": "builtin", "builtin": "copy", "enabled": true },
+    {
+      "id": "ai-translate", "name": "翻译", "icon": "🌐", "type": "ai",
+      "prompt": "你是专业翻译。把下面的文本翻译成中文；如果原文是中文，则翻译成英文。只输出译文，不要解释，保留段落结构。\n\n{{text}}",
+      "enabled": true
+    },
+    {
+      "id": "my-cmd", "name": "我的命令", "icon": "🛠", "type": "command",
+      "command": "C:\\Windows\\System32\\notepad.exe", "args": ["{{text}}"],
+      "enabled": true
+    }
+  ],
+  "settings": {
+    "hideDistance": 220,
+    "offsetY": 18,
+    "blacklist": ["windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "mstsc.exe", "keepass.exe"],
+    "autoStart": false,
+    "translateApi": "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q="
+  }
+}
+```
+
+### 动作类型（`type`）
+
+| 类型 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `builtin` | `builtin` | 内置动作：`copy` / `append-clipboard` / `char-count` / `open-link` / `quick-translate` |
+| `ai` | `prompt`（含 `{{text}}`，可为空则直接进入对话） | 打开 AI 窗口，使用选中文本与提示词生成 |
+| `command` | `command`、`args` | 启动外部程序，`{{text}}` 占位符在命令与每个参数中都会被替换；失败时弹气泡提示 |
+| `url` | `url`（URL 模板，`{{text}}` 代表编码后内容）、`prompt`（可选提示词） | 组装「提示词 + 选中文本」后编码填入模板并用默认浏览器打开。编码后 URL 超过 15000 字符或模板不含 `{{text}}` 时，回退为「复制组装文本到剪贴板 + 打开网页」。预设里的「豆包网页」模板为 `https://www.doubao.com/chat/?cliplens_q={{text}}`，需在浏览器装 Tampermonkey（篡改猴）并导入设置表单里「复制配套油猴脚本」导出的脚本（源码位于 `userscript/cliplens-web-ai.user.js`）：脚本只响应专用参数 `cliplens_q`（可选 `&send=0` 只填不发），读到即清除地址栏参数防刷新重发；秘塔 `https://metaso.cn/?q={{text}}`、纳米 `https://www.n.cn/?q={{text}}`、普通搜索类模板为原生参数无需脚本。 |
+
+> 注意：`command` 会原样替换 `{{text}}`，不转义。参数含空格时每个参数仍是独立 argv 元素；若目标程序通过 shell 解释参数需自行加引号。`{{text}}` 若被拆到多个参数中会分别替换。
+
+### 通用设置
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `hideDistance` | 220 | 鼠标离工具条多远（px）自动隐藏 |
+| `offsetY` | 18 | 工具条相对选区锚点的垂直偏移（px），底部空间不足时自动翻到上方 |
+| `blacklist` | 见上 | 进程黑名单，exe 名小写；这些程序里不弹工具条 |
+| `autoStart` | false | 开机自启（写 `HKCU\...\Run`） |
+| `translateEngine` | `baidu` | 快译引擎：`baidu`（首选）或 `gtx`（免 Key 接口） |
+| `baiduAppId` | 空 | 百度翻译开放平台 AppID（明文存本机 config.json） |
+| `baiduSecret` | 空 | 百度翻译开放平台密钥（明文存本机 config.json） |
+| `translateFallback` | true | 百度未配置或调用失败时，自动回退到免 Key 接口 |
+| `translateApi` | Google gtx | 免 Key 接口前缀（仅引擎选 `gtx` 或回退时使用） |
+
+快译方向由本地按汉字占比判断：汉字占比 ≥ 20% 译成英文，否则译成中文，一次请求完成；按高级版参数执行（QPS 10、上限 6000 字符）：单次最多取前 4000 字符，两次请求间自动间隔约 150ms。若账号仍为免费标准版（QPS 1、上限 1000 字符），建议升级为高级版。
+
+---
+
+## 六、常见问题
+
+**1. 在某个软件里划词不弹工具条？**
+- 先确认该程序不在黑名单里；
+- 任务管理器、注册表编辑器等**管理员权限窗口**中，普通权限的 ClipLens 无法模拟按键（Windows UIPI 限制），需要**右键以管理员身份运行 ClipLens**；这类高权限窗口建议直接保留在黑名单里。
+
+**2. 终端 / PowerShell 里为什么不会弹？**
+- 为避免未选中文字时模拟 Ctrl+C 打断命令，默认把 `windowsterminal.exe`、`cmd.exe`、`powershell.exe`、`pwsh.exe` 列入黑名单。需要在内置终端里使用时，可从设置页黑名单移除对应项（自行承担误中断风险）。
+
+**3. 「快译」点了没结果或提示翻译失败？**
+- 快译默认走百度翻译开放平台：到设置 → 常规设置 →「快译」填 AppID 和密钥，点「测试翻译」验证（会提示签名错误、频率受限、额度用完等具体原因）。
+- 未填凭据或百度失败且开启了回退时，会使用免 Key 接口（默认 Google gtx，国内直连经常不通）；也可以直接在设置里把引擎切成「免 Key 接口」或改用「翻译 / 解释」等 AI 动作。
+
+**4. 开启开机自启后重启没生效？**
+- 自启注册的是**当前运行的 exe 路径**。若你从 `target\debug` 或临时目录运行并开启自启，移动/清理该目录后就会失效。请从安装包安装，或把 exe 放在固定目录后再开启。
+
+**5. 配置文件改坏了怎么办？**
+- 旧配置仍在内存中生效，写坏的内容被备份到 `%APPDATA%\ClipLens\config.invalid.json`；把 `config.json` 改回合法 JSON 保存即可自动恢复（2 秒内热重载）。
+
+**6. 选中文字后剪贴板里原来复制的东西会丢吗？**
+- 正常不会。ClipLens 先快照再取词，并且只在剪贴板没有被其他程序改动时才还原。
+
+**7. 划词没弹出，怎么排查？**
+- 程序会把每次划词的关键步骤写到 `%APPDATA%\ClipLens\cliplens.log`（超过 512KB 自动轮转为 `cliplens.log.1`），例如 `trigger ...`（检测到划词）、`capture skip: ...`（跳过原因：黑名单/剪贴板快照失败/剪贴板 1 秒内未变化/修饰键未松开）、`capture ok: N chars`、`toolbar_show: ...`。复现一次后把最后几十行发给开发者即可定位。
+
+### v0.1.2 更新记录（2026-12-24）
+- **修复（关键）**：点击工具条上的动作（如「复制」「问AI」等）后应用假死、之后所有划词都不再弹出工具条。原因是 `run_action` / `show_toast` 是同步 Tauri 命令（运行在主线程），其中创建新窗口（气泡/翻译/问AI 窗口）会等待主线程消息循环而主线程正被命令占用，形成死锁；此后所有 WebView 事件（含下一个划词）都无法送达工具栏页面。现改为 `async` 命令（在异步运行时线程执行，窗口创建正常派发回主线程）。
+- 另外保留 v0.1.1 的修复：隐藏工具条旧矩形误屏蔽、rAF 隐藏窗口节流、GDI 剪贴板格式导致快照失败等。
+
+### v0.1.1 更新记录（2026-12-24）
+- **修复**：工具条/气泡隐藏后其旧矩形仍被当作「自己的区域」，导致紧接着在同一区域附近划词被静默忽略（宽 707 CSS px 的工具条在屏幕上形成很大的隐形屏蔽区）。
+- **修复**：隐藏窗口中的尺寸测量不再依赖 `requestAnimationFrame`（隐藏 WebView 会节流/暂停 rAF），改为同步测量后立即显示。
+- **增强**：等待剪贴板变化的超时从 600ms 提高到 1000ms；模拟 Ctrl+C 前等待 Shift/Alt/Win/Ctrl 松开；双击间隔改用系统设置（`GetDoubleClickTime`）。
+- **增强**：剪贴板快照不再因 EMF/图元文件/调色板等 GDI 格式整体失败（跳过这些格式，保留文本/HTML/图片），并新增 `cliplens.log` 诊断日志。
+
+---
+
+## 七、已知限制
+
+- 管理员权限窗口内无法划词/模拟按键（系统 UIPI 限制，见上）。
+- 默认 9 个动作一字排开偏宽，小屏或高缩放下可能需要精简部分动作（设置页可启用/停用）。
+- v0.1 尚无扩展包体系（JS 脚本 / URL 模板 / 子菜单 / 按内容与站点条件显示等），已规划在 v0.2–v0.4，详见 `PLAN.md` 第五节。
+
+---
+
+## 八、目录速览
+
+```
+ClipLens/
+├─ PLAN.md                  进度盘点与分阶段计划（含扩展性路线图）
+├─ README.md                本文件
+├─ ui/                      前端页面（toolbar / bubble / ai / settings 与 js、css）
+└─ src-tauri/
+   ├─ Cargo.toml
+   ├─ tauri.conf.json       打包配置（NSIS currentUser）
+   ├─ capabilities/         Tauri 权限
+   ├─ icons/                应用图标
+   ├─ src/                   main / hook / clipboard / win / actions / ai / config / state
+   └─ target/release/       构建产物（exe 与 bundle/nsis 安装包）
+```
+
+配置目录：`%APPDATA%\ClipLens\`（`config.json`，损坏备份 `config.invalid.json`）。
