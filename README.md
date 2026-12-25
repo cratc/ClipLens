@@ -239,5 +239,5 @@ ClipLens/
 ## 九、开源协议与致谢
 
 - 本项目采用 **MIT License**（见根目录 `LICENSE`）：可自由使用、修改、分发、闭源及商用，保留版权声明即可。
-- 扩展体系的产品机制灵感参考了 [MioClip](https://github.com/) 的扩展中心概念；扩展清单格式（`manifest.json`）、宿主 API（`cliplens.*`）与全部运行时代码均为本项目独立实现，不附属于 MioClip。
+- 扩展体系的产品机制灵感参考了 MioClip 的扩展中心概念；扩展清单格式（`manifest.json`）、宿主 API（`cliplens.*`）与全部运行时代码均为本项目独立实现，不附属于 MioClip。
 - 第三方开源依赖遵循各自原有许可证（主要为 MIT / Apache-2.0，见 `src-tauri/Cargo.lock`）。
