@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use futures_util::StreamExt;
-use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
 
 use crate::config::{Action, Config, Provider};
 use crate::state::*;
@@ -27,6 +28,7 @@ pub struct AiSession {
     pub model: String,
     pub turns: Vec<Turn>,
     pub started: bool,
+    pub source_hwnd: isize,
     pub streaming: Arc<AtomicBool>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -105,6 +107,7 @@ pub fn open_action(action: &Action, text: &str) -> Result<(), String> {
     crate::diag::log(format!("ai open_action: session={label} model={model}"));
     let turns: Vec<_> = first_turn(action, text).into_iter().collect();
     let use_system = turns.is_empty();
+    let source_hwnd = *state().pending_hwnd.lock().unwrap();
     let session = AiSession {
         label: label.clone(),
         action_name: action.name.clone(),
@@ -114,6 +117,7 @@ pub fn open_action(action: &Action, text: &str) -> Result<(), String> {
         model,
         turns,
         started: false,
+        source_hwnd,
         streaming: Arc::new(AtomicBool::new(false)),
         cancel: Arc::new(AtomicBool::new(false)),
     };
@@ -440,4 +444,35 @@ pub fn ai_regenerate(session_id: String, provider: String, model: String) -> Res
     }
     start_stream(&session_id);
     Ok(())
+}
+
+/// 将 AI 回答写回原划词窗口：把焦点归还给原窗口，再模拟 Ctrl+V 替换当前选区。
+#[tauri::command]
+pub async fn ai_replace_selection(session_id: String, text: String) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("没有可替换的内容".into());
+    }
+    let source_hwnd = {
+        let sessions = state().sessions.lock().unwrap();
+        sessions.get(&session_id).map(|s| s.source_hwnd).unwrap_or(0)
+    };
+    if source_hwnd == 0 || unsafe { IsWindow(source_hwnd as _) } == 0 {
+        let _ = crate::clipboard::set_text(&text);
+        return Err("原窗口已关闭或无法定位，已把结果复制到剪贴板，请手动粘贴".into());
+    }
+    let sid = session_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 先把焦点切回原窗口（本进程当前为前台进程，Win32 允许直接交还焦点）
+        let ok = unsafe { SetForegroundWindow(source_hwnd as _) } != 0;
+        if !ok {
+            if let Some(w) = app().get_webview_window(&sid) {
+                let _ = w.hide();
+            }
+            let _ = unsafe { SetForegroundWindow(source_hwnd as _) };
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        crate::clipboard::paste_text(&text)
+    })
+    .await
+    .map_err(|e| format!("替换原文任务异常：{e}"))?
 }

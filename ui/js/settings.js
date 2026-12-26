@@ -74,9 +74,17 @@ function el(tag, cls, text) {
   return d;
 }
 
+let openFormKey = null;
+
 function closeForm() {
   $('providerForm').innerHTML = '';
   $('actionForm').innerHTML = '';
+  document.querySelectorAll('.inline-edit-form').forEach((n) => n.remove());
+  document.querySelectorAll('.card[data-restore-drag="1"]').forEach((c) => {
+    c.draggable = true;
+    delete c.dataset.restoreDrag;
+  });
+  openFormKey = null;
   formOpen = false;
 }
 
@@ -100,7 +108,7 @@ function renderProviders() {
     en.onchange = () => { p.enabled = en.checked; saved(); };
     row.appendChild(en);
     const edit = el('button', 'btn btn-sm', '编辑');
-    edit.onclick = () => providerForm(p);
+    edit.onclick = () => providerForm(p, card);
     const del = el('button', 'btn btn-sm btn-danger', '删除');
     del.onclick = () => {
       cfg.providers = cfg.providers.filter((x) => x.id !== p.id);
@@ -117,10 +125,13 @@ function renderProviders() {
   });
 }
 
-function providerForm(p) {
+function providerForm(p, hostCard) {
+  const key = p ? 'p:' + p.id : 'p:new';
+  if (openFormKey === key) { closeForm(); return; }
   closeForm();
+  openFormKey = key;
   formOpen = true;
-  const f = el('div', 'form');
+  const f = el('div', 'form' + (hostCard ? ' inline-edit-form' : ''));
   f.innerHTML =
     '<b>' + (p ? '编辑服务商' : '添加服务商') + '</b>' +
     '<label>名称</label><input type="text" id="pfName">' +
@@ -129,7 +140,8 @@ function providerForm(p) {
     '<label>模型（逗号分隔，可多个）</label><input type="text" id="pfModels" placeholder="deepseek-chat, deepseek-reasoner">' +
     '<label class="check" style="margin-top:10px"><input type="checkbox" id="pfEnabled"> 启用</label>' +
     '<div class="form-actions"><button class="btn btn-primary" id="pfSave">保存</button><button class="btn" id="pfCancel">取消</button></div>';
-  $('providerForm').appendChild(f);
+  (hostCard || $('providerForm')).appendChild(f);
+  f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   $('pfName').value = p ? p.name : '';
   $('pfUrl').value = p ? p.baseUrl : '';
   $('pfKey').value = p ? p.apiKey : '';
@@ -265,7 +277,7 @@ function renderActions() {
     };
     const edit = el('button', 'btn btn-sm', '编辑');
     edit.type = 'button';
-    edit.onclick = () => actionForm(a);
+    edit.onclick = () => actionForm(a, card);
     const del = el('button', 'btn btn-sm btn-danger', '删除');
     del.type = 'button';
     del.onclick = () => {
@@ -312,10 +324,17 @@ function renderActions() {
   });
 }
 
-function actionForm(a) {
+function actionForm(a, hostCard) {
+  const key = a ? 'a:' + a.id : 'a:new';
+  if (openFormKey === key) { closeForm(); return; }
   closeForm();
+  openFormKey = key;
   formOpen = true;
-  const f = el('div', 'form');
+  if (hostCard && hostCard.draggable) {
+    hostCard.draggable = false;
+    hostCard.dataset.restoreDrag = '1';
+  }
+  const f = el('div', 'form' + (hostCard ? ' inline-edit-form' : ''));
   f.innerHTML =
     '<b>' + (a ? '编辑动作' : '添加动作') + '</b>' +
     '<div class="grid2">' +
@@ -323,6 +342,7 @@ function actionForm(a) {
     '<div><label>自定义图标（可选，emoji 或单字）</label><input type="text" id="afIcon" placeholder="也可从下方图标库点选"></div>' +
     '</div>' +
     '<label>内置图标（单色，点击选用）</label>' +
+    '<input type="search" id="afIconSearch" class="icon-search" placeholder="搜索内置图标（共 ' + ICONS.names.length + ' 个，支持中英文关键词）">' +
     '<div class="icon-picker">' +
     '<div class="icon-preview"><span id="afIconPrev"></span></div>' +
     '<div class="icon-grid" id="afIconGrid"></div>' +
@@ -360,14 +380,17 @@ function actionForm(a) {
     '<label>参数（每行一个，{{text}} 代表选中文本）</label><textarea id="afArgs"></textarea>' +
     '</div>' +
     '<div class="form-actions"><button class="btn btn-primary" id="afSave" type="button">保存</button><button class="btn" id="afCancel" type="button">取消</button></div>';
-  $('actionForm').appendChild(f);
+  (hostCard || $('actionForm')).appendChild(f);
+  f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
   const grid = $('afIconGrid');
   ICONS.names.forEach((name) => {
+    const label = ICONS.label(name);
     const b = document.createElement('button');
     b.type = 'button';
-    b.title = ICONS.label(name);
+    b.title = label + ' (' + name + ')';
     b.dataset.icon = name;
+    b.dataset.kw = (name + ' ' + label).toLowerCase();
     b.innerHTML = ICONS.svg(name);
     b.onclick = () => {
       $('afIcon').value = 'svg:' + name;
@@ -375,6 +398,10 @@ function actionForm(a) {
     };
     grid.appendChild(b);
   });
+  $('afIconSearch').oninput = () => {
+    const q = $('afIconSearch').value.trim().toLowerCase();
+    grid.querySelectorAll('button').forEach((b) => { b.hidden = !!(q && !b.dataset.kw.includes(q)); });
+  };
   const syncIcon = () => {
     const raw = $('afIcon').value.trim();
     ICONS.render($('afIconPrev'), raw);
@@ -798,14 +825,21 @@ $('restartNowBtn').onclick = () => {
 };
 
 listen('config-updated', () => {
+  const b = $('banner');
+  if (b) { b.hidden = true; b.textContent = ''; }
   if (formOpen) return;
   if (Date.now() - lastSavedAt < 1500) return;
   load();
 });
 listen('config-error', (e) => {
   const b = $('banner');
-  b.style.display = '';
+  b.hidden = false;
   b.textContent = '配置文件有错误，已沿用上一份配置：' + e.payload.msg;
+});
+listen('extensions-changed', () => {
+  if (window.ExtPage) {
+    window.ExtPage.refresh(false).then(() => { if (cfg) renderPreview(); });
+  }
 });
 listen('settings-open', () => { if (!formOpen) load(); else if (cfg) { /* 保持未保存的表单 */ } });
 

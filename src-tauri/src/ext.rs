@@ -114,6 +114,10 @@ pub struct ActionDef {
     pub required_apps: Vec<String>,
     #[serde(default, alias = "excluded apps")]
     pub excluded_apps: Vec<String>,
+    #[serde(default, alias = "required domains")]
+    pub required_domains: Vec<String>,
+    #[serde(default, alias = "excluded domains")]
+    pub excluded_domains: Vec<String>,
     #[serde(default)]
     pub submenu: Vec<ActionDef>,
 }
@@ -209,6 +213,19 @@ fn action_type(a: &ActionDef) -> &str {
     } else {
         "js"
     }
+}
+
+fn manifest_needs_shell(m: &Manifest) -> bool {
+    if m.permissions.shell {
+        return true;
+    }
+    m.actions.iter().any(|a| {
+        if a.submenu.is_empty() {
+            action_type(a) == "command"
+        } else {
+            a.submenu.iter().any(|c| action_type(c) == "command")
+        }
+    })
 }
 
 fn validate_manifest(m: &Manifest) -> Result<(), String> {
@@ -617,14 +634,33 @@ fn apps_ok(a: &ActionDef, app_exe: &str) -> bool {
     true
 }
 
-fn leaf_visible(a: &ActionDef, rx: Option<&Regex>, text: &str, app_exe: &str) -> Option<String> {
-    if !apps_ok(a, app_exe) { return None; }
+fn domains_ok(a: &ActionDef, page_url: &str) -> bool {
+    let cur = crate::uia::extract_domain(page_url).unwrap_or_default();
+    if !a.excluded_domains.is_empty()
+        && !cur.is_empty()
+        && a.excluded_domains.iter().any(|r| crate::uia::domain_matches(&cur, r))
+    {
+        return false;
+    }
+    if !a.required_domains.is_empty() {
+        if cur.is_empty() {
+            return false;
+        }
+        if !a.required_domains.iter().any(|r| crate::uia::domain_matches(&cur, r)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn leaf_visible(a: &ActionDef, rx: Option<&Regex>, text: &str, app_exe: &str, page_url: &str) -> Option<String> {
+    if !apps_ok(a, app_exe) || !domains_ok(a, page_url) { return None; }
     let s = narrow_with_regex(a, rx, text)?;
     if !requirements_ok(&a.requirements, &s) { return None; }
     Some(s)
 }
 
-pub fn toolbar_items(text: &str, app_exe: &str) -> Vec<Value> {
+pub fn toolbar_items(text: &str, app_exe: &str, page_url: &str) -> Vec<Value> {
     let m = match manager().lock() {
         Ok(g) => g,
         Err(_) => return Vec::new(),
@@ -633,11 +669,11 @@ pub fn toolbar_items(text: &str, app_exe: &str) -> Vec<Value> {
     for le in m.cache.iter().filter(|le| le.enabled) {
         let mf = &le.manifest;
         for top in &mf.actions {
-            if !apps_ok(top, app_exe) { continue; }
+            if !apps_ok(top, app_exe) || !domains_ok(top, page_url) { continue; }
             if !top.submenu.is_empty() {
                 let mut subs: Vec<Value> = Vec::new();
                 for c in &top.submenu {
-                    if leaf_visible(c, le.rx.get(&c.id), text, app_exe).is_some() {
+                    if leaf_visible(c, le.rx.get(&c.id), text, app_exe, page_url).is_some() {
                         subs.push(json!({
                             "id": c.id, "extId": mf.id, "name": c.title,
                             "icon": action_icon(c, &mf.icon)
@@ -650,7 +686,7 @@ pub fn toolbar_items(text: &str, app_exe: &str) -> Vec<Value> {
                         "icon": action_icon(top, &mf.icon), "submenu": subs
                     }));
                 }
-            } else if leaf_visible(top, le.rx.get(&top.id), text, app_exe).is_some() {
+            } else if leaf_visible(top, le.rx.get(&top.id), text, app_exe, page_url).is_some() {
                 out.push(json!({
                     "id": top.id, "extId": mf.id, "name": top.title,
                     "icon": action_icon(top, &mf.icon)
@@ -712,6 +748,21 @@ fn default_for_spec(spec: &OptionSpec) -> Value {
     }
 }
 
+fn check_builtin_permission(builtin: &str, perms: &Permissions) -> Result<(), String> {
+    match builtin {
+        "copy" | "append-clipboard" if !perms.clipboard => {
+            Err("扩展未开启 clipboard 权限，无法执行剪贴板内置动作".into())
+        }
+        "open-link" if !perms.open_url => {
+            Err("扩展未开启 openUrl 权限，无法执行打开链接内置动作".into())
+        }
+        "quick-translate" if !perms.network => {
+            Err("扩展未开启 network 权限，无法执行快译内置动作".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(), String> {
     crate::diag::log(format!("run_extension_action start ext={ext_id} action={action_id}"));
@@ -727,13 +778,18 @@ pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(
     crate::hook::hide_toolbar();
     let full_text = state().pending_text.lock().unwrap().clone().unwrap_or_default();
     let app_exe = state().pending_app.lock().unwrap().clone();
+    let page_url = state().pending_url.lock().unwrap().clone();
+    let page_domain = crate::uia::extract_domain(&page_url).unwrap_or_default();
     let narrowed = narrow_with_regex(&action, rx_cloned.as_ref(), &full_text).unwrap_or_else(|| full_text.clone());
     let kind = action_type(&action).to_string();
     let title = action.title.clone();
 
     match kind.as_str() {
-        "url" => run_ext_url(&action, &options, &narrowed),
+        "url" => run_ext_url(&action, &options, &narrowed, &mf.permissions),
         "ai" => {
+            if !mf.permissions.network {
+                return Err("扩展未开启 network 权限，无法调用 AI 动作".into());
+            }
             let prompt = if action.prompt.trim().is_empty() {
                 "请简洁回答或处理下面的文本：\n\n{{text}}".to_string()
             } else {
@@ -771,10 +827,11 @@ pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(
             }
         }
         "builtin" => {
+            check_builtin_permission(&action.builtin, &mf.permissions)?;
             let cfg = state().config.lock().unwrap().clone();
             crate::actions::run_builtin(&action.builtin, &narrowed, &cfg)
         }
-        "command" => run_ext_command(&action, &narrowed),
+        "command" => run_ext_command(&action, &narrowed, mf.permissions.shell),
         "js" => {
             let body = if action.script.trim().is_empty() { None } else { Some(action.script.clone()) };
             let main_code = if body.is_some() {
@@ -792,7 +849,13 @@ pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(
             let env = Arc::new(ScriptEnv {
                 ext_id: mf.id.clone(),
                 ext_dir: ext_dir.clone(),
-                input: json!({ "text": narrowed, "fullText": full_text, "app": app_exe }),
+                input: json!({
+                    "text": narrowed,
+                    "fullText": full_text,
+                    "app": app_exe,
+                    "url": page_url,
+                    "domain": page_domain
+                }),
                 options,
                 permissions: mf.permissions,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -800,9 +863,10 @@ pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(
             });
             let b2 = body.clone();
             let m2 = main_code.clone();
+            let perms = mf.permissions;
             let r = tauri::async_runtime::spawn_blocking(move || {
                 let val = ext_js::execute(env, b2.as_deref(), m2.as_deref(), &entry, timeout_ms, memory_mb)?;
-                apply_after(&after, &ext_title, val)
+                apply_after(&after, &ext_title, val, &perms)
             }).await.map_err(|e| format!("扩展任务异常: {e}"))?;
             match &r {
                 Ok(()) => crate::diag::log(format!("run_extension_action ok ext={ext_id} action={action_id}")),
@@ -814,7 +878,10 @@ pub async fn run_extension_action(ext_id: String, action_id: String) -> Result<(
     }
 }
 
-fn run_ext_url(action: &ActionDef, options: &Value, text: &str) -> Result<(), String> {
+fn run_ext_url(action: &ActionDef, options: &Value, text: &str, perms: &Permissions) -> Result<(), String> {
+    if !perms.open_url {
+        return Err("扩展未开启 openUrl 权限，无法打开网页链接".into());
+    }
     let mut tpl = action.url.clone();
     if !tpl.contains("{{text}}") && !tpl.contains("{{raw}}") {
         return Err("URL 模板需包含 {{text}}（URL 编码）或 {{raw}}（原文）".into());
@@ -828,6 +895,9 @@ fn run_ext_url(action: &ActionDef, options: &Value, text: &str) -> Result<(), St
     }
     let direct = tpl.replace("{{text}}", &crate::actions::urlencode(text)).replace("{{raw}}", text);
     if direct.len() > 15000 {
+        if !perms.clipboard {
+            return Err("文本过长且扩展未开启 clipboard 权限，无法回退复制到剪贴板".into());
+        }
         if !crate::clipboard::set_text(text) {
             return Err("文本过长且复制到剪贴板失败".into());
         }
@@ -847,7 +917,10 @@ fn value_as_string(v: &Value) -> String {
     }
 }
 
-fn run_ext_command(action: &ActionDef, text: &str) -> Result<(), String> {
+fn run_ext_command(action: &ActionDef, text: &str, allow_shell: bool) -> Result<(), String> {
+    if !allow_shell {
+        return Err("扩展未开启 shell 权限，无法执行本地命令（可在「设置 → 扩展 → 编辑清单」中将 permissions.shell 设为 true）".into());
+    }
     use std::os::windows::process::CommandExt;
     let cmd = action.command.replace("{{text}}", text);
     let args: Vec<String> = action.args.iter().map(|a| a.replace("{{text}}", text)).collect();
@@ -859,7 +932,7 @@ fn run_ext_command(action: &ActionDef, text: &str) -> Result<(), String> {
         .map_err(|e| format!("无法启动 {}：{e}", cmd))
 }
 
-fn apply_after(after: &str, title: &str, val: Value) -> Result<(), String> {
+fn apply_after(after: &str, title: &str, val: Value, perms: &Permissions) -> Result<(), String> {
     if after == "none" || val.is_null() {
         return Ok(());
     }
@@ -868,8 +941,16 @@ fn apply_after(after: &str, title: &str, val: Value) -> Result<(), String> {
         return Ok(());
     }
     match after {
-        "paste-result" => crate::clipboard::paste_text(&s),
+        "paste-result" => {
+            if !perms.clipboard {
+                return Err("扩展未开启 clipboard 权限，无法执行 paste-result".into());
+            }
+            crate::clipboard::paste_text(&s)
+        }
         "copy-result" => {
+            if !perms.clipboard {
+                return Err("扩展未开启 clipboard 权限，无法执行 copy-result".into());
+            }
             if crate::clipboard::set_text(&s) {
                 crate::win::push_bubble(json!({ "title": "", "text": "已复制 ✓", "pinnable": false, "toast": true }));
                 Ok(())
@@ -939,6 +1020,22 @@ pub fn list_extensions() -> Value {
         }));
     }
     Value::Array(items)
+}
+
+pub fn reload_all_from_disk() {
+    {
+        let mut m = manager().lock().unwrap();
+        m.state = std::fs::read_to_string(&m.state_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        m.secrets = std::fs::read_to_string(&m.secrets_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        m.reload_cache();
+    }
+    emit_changed();
 }
 
 #[tauri::command]
@@ -1044,7 +1141,7 @@ fn install_lock() -> &'static Mutex<()> {
     L.get_or_init(|| Mutex::new(()))
 }
 
-fn commit_package(pkg_root: &Path, source_url: Option<&str>) -> Result<Value, String> {
+fn commit_package(pkg_root: &Path, source_url: Option<&str>, allow_shell: bool) -> Result<Value, String> {
     let raw = std::fs::read_to_string(pkg_root.join("manifest.json"))
         .map_err(|e| format!("扩展包内找不到可读的 manifest.json：{e}"))?;
     if raw.len() > 2 * 1024 * 1024 {
@@ -1054,6 +1151,12 @@ fn commit_package(pkg_root: &Path, source_url: Option<&str>) -> Result<Value, St
     normalize_manifest(&mut manifest);
     validate_manifest(&manifest)?;
     validate_files(&manifest, pkg_root)?;
+    if manifest_needs_shell(&manifest) && !allow_shell {
+        return Err(format!(
+            "SHELL_CONFIRM_REQUIRED:扩展「{}」（{}）申请了本机命令执行（shell / command）权限，可以运行外部程序。\n\n仅在信任该扩展来源时继续安装，是否确认？",
+            manifest.name, manifest.id
+        ));
+    }
 
     let root = manager().lock().unwrap().root.clone();
     let _ = std::fs::create_dir_all(&root);
@@ -1128,7 +1231,7 @@ fn allowed_pkg_file(rel: &Path) -> bool {
         Some(e) => e.to_lowercase(),
         None => return false,
     };
-    matches!(ext.as_str(), "json" | "js" | "svg" | "png" | "ico" | "txt" | "md")
+    matches!(ext.as_str(), "json" | "js" | "svg" | "png" | "ico" | "txt" | "md" | "yaml" | "yml")
 }
 
 fn copy_pkg_files(src: &Path, dst: &Path) -> Result<(), String> {
@@ -1159,7 +1262,11 @@ fn copy_pkg_files(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn install_inline_extension(manifest: Value, main_js: Option<String>) -> Result<Value, String> {
+pub async fn install_inline_extension(
+    manifest: Value,
+    main_js: Option<String>,
+    allow_shell: Option<bool>,
+) -> Result<Value, String> {
     let _guard = install_lock().lock().unwrap();
     let root = manager().lock().unwrap().root.clone();
     let staging = root.join(format!(".staging-inline-{}", next_stamp()));
@@ -1173,21 +1280,72 @@ pub async fn install_inline_extension(manifest: Value, main_js: Option<String>) 
             }
             std::fs::write(staging.join("main.js"), code).map_err(|e| e.to_string())?;
         }
-        commit_package(&staging, None)
+        commit_package(&staging, None, allow_shell.unwrap_or(false))
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    r
+}
+
+fn prepare_and_commit(
+    src_root: &Path,
+    source_url: Option<&str>,
+    allow_shell: bool,
+    allow_convert: bool,
+) -> Result<Value, String> {
+    if let Ok(pkg_root) = locate_manifest_root(src_root) {
+        return commit_package(&pkg_root, source_url, allow_shell);
+    }
+    let Some((foreign_dir, cfg_path)) = crate::ext_convert::locate_foreign_config(src_root)? else {
+        return Err("未找到 manifest.json，也未找到可转换的 MioClip / PopClip 配置文件（Config.yaml / Config.json）".into());
+    };
+    let conv = crate::ext_convert::convert_foreign_package(&foreign_dir, &cfg_path)?;
+    if !allow_convert {
+        let mut prompt = format!(
+            "检测到 {} 扩展「{}」（共 {} 个动作）。\n\n",
+            conv.source_format,
+            conv.manifest.name,
+            conv.manifest.actions.len()
+        );
+        if conv.losses.is_empty() {
+            prompt.push_str("✓ 兼容检查通过，可完整无损转换为 ClipLens 扩展。\n\n是否继续转换并安装？");
+        } else {
+            prompt.push_str("⚠ 可转换为 ClipLens 扩展，但存在以下损失或降级：\n");
+            for (i, l) in conv.losses.iter().enumerate() {
+                prompt.push_str(&format!("{}. {}\n", i + 1, l));
+            }
+            prompt.push_str("\n是否仍继续转换并安装？");
+        }
+        return Err(format!("CONVERT_CONFIRM_REQUIRED:{prompt}"));
+    }
+    let root = manager().lock().unwrap().root.clone();
+    let staging = root.join(format!(".staging-conv-{}", next_stamp()));
+    let _ = std::fs::create_dir_all(&staging);
+    let r = (|| -> Result<Value, String> {
+        let pretty = serde_json::to_string_pretty(&conv.manifest).map_err(|e| e.to_string())?;
+        std::fs::write(staging.join("manifest.json"), pretty).map_err(|e| e.to_string())?;
+        let mut res = commit_package(&staging, source_url, allow_shell)?;
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("convertedFrom".into(), json!(conv.source_format));
+            obj.insert("losses".into(), json!(conv.losses));
+        }
+        Ok(res)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     r
 }
 
 #[tauri::command]
-pub async fn import_extension_folder(path: String) -> Result<Value, String> {
+pub async fn import_extension_folder(
+    path: String,
+    allow_shell: Option<bool>,
+    allow_convert: Option<bool>,
+) -> Result<Value, String> {
     let _guard = install_lock().lock().unwrap();
     let src = PathBuf::from(path.trim());
     if !src.is_dir() {
         return Err("文件夹路径不存在或不是目录".into());
     }
-    let pkg_root = locate_manifest_root(&src)?;
-    commit_package(&pkg_root, None)
+    prepare_and_commit(&src, None, allow_shell.unwrap_or(false), allow_convert.unwrap_or(false))
 }
 
 fn locate_manifest_root(start: &Path) -> Result<PathBuf, String> {
@@ -1224,13 +1382,22 @@ fn locate_manifest_root(start: &Path) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub async fn import_extension_zip(path: String) -> Result<Value, String> {
+pub async fn import_extension_zip(
+    path: String,
+    allow_shell: Option<bool>,
+    allow_convert: Option<bool>,
+) -> Result<Value, String> {
     let _guard = install_lock().lock().unwrap();
     let bytes = std::fs::read(path.trim()).map_err(|e| format!("读取压缩包失败：{e}"))?;
-    install_zip_bytes(&bytes, None)
+    install_zip_bytes(&bytes, None, allow_shell.unwrap_or(false), allow_convert.unwrap_or(false))
 }
 
-fn install_zip_bytes(bytes: &[u8], source_url: Option<&str>) -> Result<Value, String> {
+fn install_zip_bytes(
+    bytes: &[u8],
+    source_url: Option<&str>,
+    allow_shell: bool,
+    allow_convert: bool,
+) -> Result<Value, String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err("压缩包超过 20MB 上限".into());
     }
@@ -1239,14 +1406,15 @@ fn install_zip_bytes(bytes: &[u8], source_url: Option<&str>) -> Result<Value, St
     let _ = std::fs::create_dir_all(&staging);
     let r = (|| -> Result<Value, String> {
         extract_zip(bytes, &staging)?;
-        let pkg_root = locate_manifest_root(&staging)?;
-        commit_package(&pkg_root, source_url)
+        prepare_and_commit(&staging, source_url, allow_shell, allow_convert)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     r
 }
 
 fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
+    const MAX_ENTRY_BYTES: u64 = 5 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
     let cur = std::io::Cursor::new(bytes.to_vec());
     let mut zip = zip::ZipArchive::new(cur).map_err(|e| format!("无效的 zip 压缩包：{e}"))?;
     if zip.len() == 0 {
@@ -1257,7 +1425,7 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
     }
     let mut total = 0u64;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| format!("读取压缩条目失败：{e}"))?;
+        let entry = zip.by_index(i).map_err(|e| format!("读取压缩条目失败：{e}"))?;
         if entry.unix_mode().map(|m| (m & 0o170000) == 0o120000).unwrap_or(false) {
             return Err("压缩包包含符号链接，已拒绝安装".into());
         }
@@ -1270,12 +1438,8 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
         if entry.is_dir() {
             continue;
         }
-        if entry.size() > 5 * 1024 * 1024 {
+        if entry.size() > MAX_ENTRY_BYTES {
             return Err(format!("压缩包内单个文件超过 5MB：{}", enclosed.display()));
-        }
-        total += entry.size();
-        if total > 50 * 1024 * 1024 {
-            return Err("压缩包解压总大小超过 50MB 上限".into());
         }
         if !allowed_pkg_file(&enclosed) {
             continue;
@@ -1285,18 +1449,35 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut file).map_err(|e| format!("解压文件失败：{e}"))?;
+        let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+        let written = std::io::copy(&mut limited, &mut file).map_err(|e| format!("解压文件失败：{e}"))?;
+        if written > MAX_ENTRY_BYTES {
+            return Err(format!("压缩包内单个文件实际解压超过 5MB：{}", enclosed.display()));
+        }
+        total = total.saturating_add(written);
+        if total > MAX_TOTAL_BYTES {
+            return Err("压缩包解压总大小超过 50MB 上限".into());
+        }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn install_extension_url(url: String) -> Result<Value, String> {
+pub async fn install_extension_url(
+    url: String,
+    allow_shell: Option<bool>,
+    allow_convert: Option<bool>,
+) -> Result<Value, String> {
     let _guard = install_lock().lock().unwrap();
-    install_url_inner(url.trim(), true)
+    install_url_inner(url.trim(), true, allow_shell.unwrap_or(false), allow_convert.unwrap_or(false))
 }
 
-fn install_url_inner(url: &str, record_source: bool) -> Result<Value, String> {
+fn install_url_inner(
+    url: &str,
+    record_source: bool,
+    allow_shell: bool,
+    allow_convert: bool,
+) -> Result<Value, String> {
     if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
         return Err("远程安装仅支持 https:// 地址（本机调试可用 127.0.0.1）".into());
     }
@@ -1315,17 +1496,21 @@ fn install_url_inner(url: &str, record_source: bool) -> Result<Value, String> {
         return Err("下载文件超过 20MB 上限".into());
     }
     let _ = record_source;
-    install_zip_bytes(&bytes, Some(url))
+    install_zip_bytes(&bytes, Some(url), allow_shell, allow_convert)
 }
 
 #[tauri::command]
-pub async fn update_extension_source(ext_id: String) -> Result<Value, String> {
+pub async fn update_extension_source(
+    ext_id: String,
+    allow_shell: Option<bool>,
+    allow_convert: Option<bool>,
+) -> Result<Value, String> {
     let url = {
         let m = manager().lock().unwrap();
         m.state.sources.get(&ext_id).cloned().ok_or("该扩展没有记录远程来源地址（仅通过 URL 安装的扩展支持一键更新）")?
     };
     let _guard = install_lock().lock().unwrap();
-    install_url_inner(&url, true)
+    install_url_inner(&url, true, allow_shell.unwrap_or(false), allow_convert.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1423,7 +1608,284 @@ pub fn open_extension_folder(ext_id: String) -> Result<(), String> {
     ext_js::open_local_path(&p.to_string_lossy())
 }
 
+/* ==================== AI extension generator & QuickJS dry-run ==================== */
+
+fn extract_json_object(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return Ok(v);
+        }
+    }
+    // Strip markdown code fence if wrapped in ```json ... ```
+    let mut candidate = trimmed;
+    if let Some(start) = trimmed.find("```") {
+        let after = &trimmed[start + 3..];
+        let body = after.split_once('\n').map(|(_, b)| b).unwrap_or(after);
+        if let Some(end) = body.rfind("```") {
+            candidate = body[..end].trim();
+            if let Ok(v) = serde_json::from_str::<Value>(candidate) {
+                if v.is_object() {
+                    return Ok(v);
+                }
+            }
+        }
+    }
+    // Fallback: slice from first '{' to last '}'
+    if let (Some(l), Some(r)) = (candidate.find('{'), candidate.rfind('}')) {
+        if r > l {
+            if let Ok(v) = serde_json::from_str::<Value>(&candidate[l..=r]) {
+                if v.is_object() {
+                    return Ok(v);
+                }
+            }
+        }
+    }
+    Err("AI 返回内容中未找到合法 JSON 对象，请重试或手动调整提示词".into())
+}
+
+fn first_leaf_action(mf: &Manifest, action_id: Option<&str>) -> Option<ActionDef> {
+    if let Some(id) = action_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(a) = find_action(mf, id) {
+            if a.submenu.is_empty() {
+                return Some(a);
+            }
+            if let Some(c) = a.submenu.first() {
+                return Some(c.clone());
+            }
+        }
+    }
+    for a in &mf.actions {
+        if a.submenu.is_empty() {
+            return Some(a.clone());
+        }
+        if let Some(c) = a.submenu.first() {
+            return Some(c.clone());
+        }
+    }
+    None
+}
+
+fn default_options_for_manifest(mf: &Manifest) -> Value {
+    let mut out = serde_json::Map::new();
+    for spec in &mf.options {
+        out.insert(spec.id.clone(), default_for_spec(spec));
+    }
+    Value::Object(out)
+}
+
+#[tauri::command]
+pub async fn test_run_extension(
+    manifest: Value,
+    main_js: Option<String>,
+    sample_text: String,
+    action_id: Option<String>,
+) -> Result<Value, String> {
+    let mut mf: Manifest = serde_json::from_value(manifest).map_err(|e| format!("manifest.json 格式错误：{e}"))?;
+    normalize_manifest(&mut mf);
+    validate_manifest(&mf)?;
+    let act = first_leaf_action(&mf, action_id.as_deref()).ok_or("扩展中没有可执行的动作")?;
+    let kind = action_type(&act).to_string();
+    let options = default_options_for_manifest(&mf);
+    let narrowed = narrow_with_regex(&act, None, &sample_text).unwrap_or_else(|| sample_text.clone());
+
+    match kind.as_str() {
+        "js" => {
+            let body = if act.script.trim().is_empty() { None } else { Some(act.script.clone()) };
+            let main_code = if body.is_some() {
+                None
+            } else {
+                let code = main_js.unwrap_or_default();
+                if code.trim().is_empty() {
+                    return Err("该动作没有内联 script，请在「外置脚本 main.js」框中填写脚本".into());
+                }
+                Some(code)
+            };
+            let entry = if !act.entry.trim().is_empty() { act.entry.clone() } else { act.id.clone() };
+            let mut perms = mf.permissions;
+            // Dry-run sandbox always disables shell for safety.
+            perms.shell = false;
+            let tmp_dir = std::env::temp_dir().join(format!("cliplens-dryrun-{}", next_stamp()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let env = Arc::new(ScriptEnv {
+                ext_id: mf.id.clone(),
+                ext_dir: tmp_dir.clone(),
+                input: json!({
+                    "text": narrowed,
+                    "fullText": sample_text,
+                    "app": "dryrun.exe",
+                    "url": "https://example.com/",
+                    "domain": "example.com"
+                }),
+                options,
+                permissions: perms,
+                cancel: Arc::new(AtomicBool::new(false)),
+                deadline: std::time::Instant::now() + Duration::from_millis(mf.timeout_ms + 2000),
+            });
+            let timeout_ms = mf.timeout_ms;
+            let memory_mb = mf.memory_mb;
+            let act_title = act.title.clone();
+            let res = tauri::async_runtime::spawn_blocking(move || {
+                let r = ext_js::execute_with_logs(env, body.as_deref(), main_code.as_deref(), &entry, timeout_ms, memory_mb);
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                r
+            })
+            .await
+            .map_err(|e| format!("试跑任务异常: {e}"))?;
+
+            match res {
+                Ok(out) => Ok(json!({
+                    "ok": true,
+                    "actionTitle": act_title,
+                    "actionType": "js",
+                    "output": value_as_string(&out.value),
+                    "logs": out.logs,
+                    "elapsedMs": out.elapsed_ms,
+                })),
+                Err(err) => Ok(json!({
+                    "ok": false,
+                    "actionTitle": act_title,
+                    "actionType": "js",
+                    "error": err.message,
+                    "logs": err.logs,
+                    "elapsedMs": err.elapsed_ms,
+                })),
+            }
+        }
+        "url" => {
+            let mut tpl = act.url.clone();
+            if let Some(obj) = options.as_object() {
+                for (k, v) in obj {
+                    let vs = value_as_string(v);
+                    tpl = tpl.replace(&format!("{{{{opt:{k}}}}}"), &crate::actions::urlencode(&vs));
+                    tpl = tpl.replace(&format!("{{{{optRaw:{k}}}}}"), &vs);
+                }
+            }
+            let resolved = tpl.replace("{{text}}", &crate::actions::urlencode(&narrowed)).replace("{{raw}}", &narrowed);
+            Ok(json!({
+                "ok": true,
+                "actionTitle": act.title,
+                "actionType": "url",
+                "output": format!("预览打开链接：\n{resolved}"),
+                "logs": [],
+                "elapsedMs": 0
+            }))
+        }
+        "ai" => {
+            let prompt = if act.prompt.trim().is_empty() {
+                "请简洁回答或处理下面的文本：\n\n{{text}}".to_string()
+            } else {
+                act.prompt.clone()
+            };
+            let model = act.model.clone();
+            let provider = act.provider.clone();
+            let act_title = act.title.clone();
+            let started = std::time::Instant::now();
+            let ans = tauri::async_runtime::spawn_blocking(move || {
+                ext_js::ai_chat_once(&narrowed, &prompt, "", &model, &provider, 60_000)
+            })
+            .await
+            .map_err(|e| format!("AI 试跑任务异常: {e}"))?;
+            let elapsed = started.elapsed().as_millis() as u64;
+            match ans {
+                Ok(text) => Ok(json!({
+                    "ok": true,
+                    "actionTitle": act_title,
+                    "actionType": "ai",
+                    "output": text,
+                    "logs": [],
+                    "elapsedMs": elapsed
+                })),
+                Err(e) => Ok(json!({
+                    "ok": false,
+                    "actionTitle": act_title,
+                    "actionType": "ai",
+                    "error": e,
+                    "logs": [],
+                    "elapsedMs": elapsed
+                })),
+            }
+        }
+        other => Ok(json!({
+            "ok": true,
+            "actionTitle": act.title,
+            "actionType": other,
+            "output": format!("动作类型 {other} 校验通过（试跑仅对 js / url / ai 动作执行输出预览）。"),
+            "logs": [],
+            "elapsedMs": 0
+        })),
+    }
+}
+
+#[tauri::command]
+pub async fn generate_extension_with_ai(requirement: String, guide: String) -> Result<Value, String> {
+    let req = requirement.trim().to_string();
+    if req.is_empty() {
+        return Err("请先输入你想做的扩展功能描述".into());
+    }
+    let system = format!(
+        "{guide}\n\n\
+         【严格输出格式要求】\n\
+         你必须只输出一个合法 JSON 对象，不要附加任何解释或 Markdown 围栏，结构如下：\n\
+         {{\"manifest\": {{ ...完整的 manifest.json 对象... }}, \"mainJs\": \"可选的 main.js 代码，如果动作都用内联 script 则留空字符串\"}}\n\
+         确保：\n\
+         1. manifest.id 仅含小写字母/数字/横杠；\n\
+         2. 优先用内联 script（同步写法，严禁 async/await 或 Promise）；\n\
+         3. 非必要不开启 permissions.shell。"
+    );
+    let user_prompt = format!("请为我生成一个 ClipLens 扩展，需求如下：\n{req}");
+
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        ext_js::ai_chat_once("", &user_prompt, &system, "", "", 90_000)
+    })
+    .await
+    .map_err(|e| format!("AI 生成任务异常：{e}"))??;
+
+    let obj = extract_json_object(&raw)?;
+    let (mf_val, main_js) = if let Some(m) = obj.get("manifest") {
+        (
+            m.clone(),
+            obj.get("mainJs").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        )
+    } else {
+        // Tolerate AI returning manifest object directly.
+        (obj, String::new())
+    };
+    let mut mf: Manifest = serde_json::from_value(mf_val)
+        .map_err(|e| format!("AI 生成的 manifest 结构不合法：{e}"))?;
+    normalize_manifest(&mut mf);
+    validate_manifest(&mf)?;
+    let manifest_json = serde_json::to_string_pretty(&mf).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "manifest": mf,
+        "manifestJson": manifest_json,
+        "mainJs": main_js,
+    }))
+}
+
 /* ==================== DPAPI ==================== */
+
+pub(crate) fn encrypt_secret(plain: &str) -> Result<String, String> {
+    if plain.is_empty() || plain.starts_with("dpapi:") {
+        return Ok(plain.to_string());
+    }
+    let enc = dpapi_protect(plain.as_bytes())?;
+    Ok(format!("dpapi:{}", to_hex(&enc)))
+}
+
+pub(crate) fn decrypt_secret(stored: &str) -> String {
+    if let Some(hex) = stored.strip_prefix("dpapi:") {
+        if let Some(bytes) = from_hex(hex) {
+            if let Ok(plain) = dpapi_unprotect(&bytes) {
+                if let Ok(s) = String::from_utf8(plain) {
+                    return s;
+                }
+            }
+        }
+        return String::new();
+    }
+    stored.to_string()
+}
 
 fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     unsafe {
@@ -1548,5 +2010,58 @@ mod tests {
         assert!(safe_rel_path(base, "sub/a.js").is_ok());
         assert!(safe_rel_path(base, "../evil.js").is_err());
         assert!(safe_rel_path(base, "run.exe").is_err());
+    }
+
+    #[test]
+    fn command_action_requires_shell_permission() {
+        let mut m: Manifest = serde_json::from_value(json!({
+            "id": "cmd-test",
+            "name": "Cmd Test",
+            "actions": [
+                { "id": "run", "title": "运行", "type": "command", "command": "notepad.exe", "args": ["{{text}}"] }
+            ]
+        })).unwrap();
+        normalize_manifest(&mut m);
+        assert!(manifest_needs_shell(&m));
+        assert!(!m.permissions.shell);
+        assert!(run_ext_command(&m.actions[0], "hi", m.permissions.shell).is_err());
+    }
+
+    #[test]
+    fn builtin_url_and_after_actions_respect_permissions() {
+        let none = Permissions { network: false, clipboard: false, open_url: false, shell: false };
+        assert!(check_builtin_permission("copy", &none).is_err());
+        assert!(check_builtin_permission("append-clipboard", &none).is_err());
+        assert!(check_builtin_permission("open-link", &none).is_err());
+        assert!(check_builtin_permission("quick-translate", &none).is_err());
+        assert!(check_builtin_permission("char-count", &none).is_ok());
+        assert!(check_builtin_permission("memo", &none).is_ok());
+
+        let url_act: ActionDef = serde_json::from_value(json!({
+            "id": "u", "title": "U", "type": "url", "url": "https://example.com/?q={{text}}"
+        })).unwrap();
+        assert!(run_ext_url(&url_act, &json!({}), "hi", &none).is_err());
+        assert!(apply_after("copy-result", "T", json!("hi"), &none).is_err());
+        assert!(apply_after("paste-result", "T", json!("hi"), &none).is_err());
+    }
+
+    #[test]
+    fn domain_rules_and_json_extractor_work() {
+        let mut act: ActionDef = serde_json::from_value(json!({
+            "id": "gh", "title": "GH", "type": "url",
+            "url": "https://deepwiki.com/{{text}}",
+            "requiredDomains": ["github.com"],
+            "excludedDomains": ["gist.github.com"]
+        })).unwrap();
+        assert!(domains_ok(&act, "https://github.com/tauri-apps/tauri"));
+        assert!(!domains_ok(&act, "https://gist.github.com/abc"));
+        assert!(!domains_ok(&act, "https://example.com/"));
+        assert!(!domains_ok(&act, ""));
+        act.required_domains.clear();
+        assert!(domains_ok(&act, ""));
+
+        let wrapped = "这里是结果：\n```json\n{\"manifest\":{\"id\":\"demo\",\"name\":\"Demo\"}}\n```";
+        let v = extract_json_object(wrapped).unwrap();
+        assert_eq!(v["manifest"]["id"], "demo");
     }
 }

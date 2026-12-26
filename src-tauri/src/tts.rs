@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::state::app;
 
@@ -16,8 +16,11 @@ pub fn is_speaking() -> bool {
     SPEAKING.load(Ordering::Relaxed)
 }
 
-/// 常驻隐藏语音宿主页面（启动即建好，不随工具条 hide 被节流）。
-pub fn create_speech_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+/// 按需懒创建隐藏语音宿主页面（首次点击「朗读」时才创建，未启用时不常驻 WebView2）。
+fn ensure_speech_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window("speech") {
+        return Ok(w);
+    }
     let w = WebviewWindowBuilder::new(app, "speech", WebviewUrl::App("speech.html".into()))
         .title("ClipLens Speech")
         .inner_size(120.0, 80.0)
@@ -25,7 +28,8 @@ pub fn create_speech_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focused(false)
         .decorations(false)
         .skip_taskbar(true)
-        .build()?;
+        .build()
+        .map_err(|e| format!("创建朗读宿主窗口失败：{e}"))?;
     crate::win::no_activate(&w);
     Ok(w)
 }
@@ -44,7 +48,8 @@ pub fn toggle_or_stop(text: Option<&str>) -> Result<(), String> {
     let Some(t) = text.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return Err("没有选中文本".into());
     };
-    // 新朗读前先把状态置为朗读中，并通知旧朗读停掉（后端与页面双层 token 保护）
+    // 懒创建隐藏语音窗口：若首次创建，文本存入 PENDING_SPEECH 待 speech_ready 拉取
+    ensure_speech_window(app())?;
     SPEAKING.store(true, Ordering::Relaxed);
     *PENDING_SPEECH.lock().unwrap() = Some(t.to_string());
     if SPEECH_READY.load(Ordering::Relaxed) {

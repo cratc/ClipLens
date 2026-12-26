@@ -4,7 +4,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 
 - 技术栈：Tauri 2 + Rust 后端 + 原生 HTML/CSS/JS 前端（WebView2 渲染）
 - 数据全部在本机，无账号、无云同步
-- 版本：v0.2.0（2026-12-25 新增 QuickJS 自有扩展体系、扩展管理页与热加载；AI 写作迁移为内置扩展）
+- 版本：v0.3.0（2026-12-26 离线朗读、临时备忘便签、配置 zip 导出/导入，以及安全加固与 DPAPI 密钥存储）
 
 ---
 
@@ -21,7 +21,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 ## 二、安装
 
 **方式 A：安装包（推荐）**
-1. 运行 `src-tauri/target/release/bundle/nsis/ClipLens_0.2.0_x64-setup.exe`（仅升级程序文件，不删除 `%APPDATA%\ClipLens` 配置）
+1. 运行 `src-tauri/target/release/bundle/nsis/ClipLens_0.3.0_x64-setup.exe`（仅升级程序文件，不删除 `%APPDATA%\ClipLens` 配置）
 2. 免管理员，默认装到 `%LOCALAPPDATA%\ClipLens`，并在开始菜单创建快捷方式（不创建桌面快捷方式，需要的话可自行从开始菜单拖出）
 3. 启动后托盘出现图标即表示划词监听已开始
 
@@ -63,6 +63,8 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 | 字数 | builtin | 气泡显示中文字数、总字符、英文单词、数字、标点、行数 |
 | 追加 | builtin | 把选中文本追加到已有剪贴板内容末尾（换行分隔） |
 | 打开链接 | builtin | 选中内容像网址时用默认浏览器打开 |
+| 朗读 | builtin | 本地离线朗读（默认关闭，可在设置页启用；按需创建语音宿主，再次点击停止） |
+| 备忘 | builtin | 创建置顶临时备忘小便签（默认关闭，可在设置页启用；退出即销毁） |
 | Everything | command | 调用 Everything 搜索选中文本；路径按本机安装位置在设置页修改 |
 
 ### AI 对话窗口
@@ -88,7 +90,7 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
   - 内置 4 套可运行模板（文本转换、正则收窄网页搜索、自定义 AI 气泡结果、外置 `main.js` 多函数 Base64）；
   - 「复制《AI 扩展开发规范》给 AI」按钮：复制完整宿主 API 文档与示例，直接发给 AI 即可生成新扩展。
 - **动作类型**：`js`（内联 `script` 或外置 `main.js` 中 `register(name, fn)` 入口）、`url`（`{{text}}`/`{{raw}}`/`{{opt:id}}` 模板）、`ai`（复用全局 Key，`window` 流式对话窗或 `bubble` 后台气泡结果）、`builtin`（内置复制/快译等）、`command`（本地命令）。支持 `submenu` 折叠分组、`regex` 捕获组收窄文本、`requirements`（text/url/email/path）、`requiredApps`/`excludedApps`、动作后处理 `after`（`show-result`/`paste-result`/`copy-result`/`preview-result`/`none`）。
-- **宿主安全限制**：脚本必须**同步写法**（`cliplens.fetch` / `cliplens.ai.chat` 同步返回，不支持 async/await；内置 UTF-8 安全的 `TextEncoder`/`TextDecoder`/`btoa`/`atob` polyfill）。默认超时 20s（可配 1~120s）、QuickJS 内存上限 32MB（可配 8~128MB）、HTTP 响应 ≤16MB、本地 KV `data.json` ≤256KB。权限开关 `permissions`：`network`（默认开）、`clipboard`（默认开）、`openUrl`（默认开）、`shell`（默认关，JS `run/spawn` 需显式开启）。全局 AI Key 只在 Rust 内读取，绝不暴露给扩展脚本。
+- **宿主安全限制**：脚本必须**同步写法**（`cliplens.fetch` / `cliplens.ai.chat` 同步返回，不支持 async/await；内置 UTF-8 安全的 `TextEncoder`/`TextDecoder`/`btoa`/`atob` polyfill）。默认超时 20s（可配 1~120s）、QuickJS 内存上限 32MB（可配 8~128MB）、HTTP 响应 ≤16MB、本地 KV `data.json` ≤256KB。权限开关 `permissions`：`network`（默认开）、`clipboard`（默认开）、`openUrl`（默认开；`openPath` 禁止 UNC 路径、协议 URI 与可执行/脚本后缀）、`shell`（默认关，`type: "command"` 与 JS `run/spawn` 均需显式开启，安装/导入含 shell 能力的扩展需二次确认）。全局 AI Key 只在 Rust 内读取，绝不暴露给扩展脚本。
 - **MioClip 兼容说明**：本期不直接跑 MioClip 的 `Config.yaml`；后续如需导入可再做格式转换器（已实测官方 153 个扩展中约 96% 的能力可被上述 API 覆盖）。
 
 ---
@@ -157,8 +159,8 @@ Windows 全局划词工具条 + AI 助手：在任意软件里选中文字，光
 | `blacklist` | 见上 | 进程黑名单，exe 名小写；这些程序里不弹工具条 |
 | `autoStart` | false | 开机自启（写 `HKCU\...\Run`） |
 | `translateEngine` | `baidu` | 快译引擎：`baidu`（首选）或 `gtx`（免 Key 接口） |
-| `baiduAppId` | 空 | 百度翻译开放平台 AppID（明文存本机 config.json） |
-| `baiduSecret` | 空 | 百度翻译开放平台密钥（明文存本机 config.json） |
+| `baiduAppId` | 空 | 百度翻译开放平台 AppID |
+| `baiduSecret` | 空 | 百度翻译开放平台密钥（本机 DPAPI 加密存 `config.json`，兼容手填明文自动加密） |
 | `translateFallback` | true | 百度未配置或调用失败时，自动回退到免 Key 接口 |
 | `translateApi` | Google gtx | 免 Key 接口前缀（仅引擎选 `gtx` 或回退时使用） |
 
@@ -228,6 +230,16 @@ ClipLens/
 ```
 
 配置目录：`%APPDATA%\ClipLens\`（`config.json`；扩展目录 `extensions\<id>\`、扩展状态与参数 `extension-state.json`、加密密钥 `extensions\local\secrets.json`）。
+
+### v0.3.0 更新记录（2026-12-26）
+
+- **新功能**：
+  - **UI Automation（UIA）优先取词 + Ctrl+C 兜底**：优先通过 Windows 原生无障碍接口直接读取选中文本（零剪贴板扰动、不污染 Win+V），不支持 UIA 的软件无缝回退 Ctrl+C；浏览器中自动读取当前页面 URL，扩展支持 `requiredDomains` / `excludedDomains` 按域名显隐与 `input.url` / `input.domain`。
+  - **AI 窗口「一键替换原文」**：润色、纠错、翻译完成后可直接点「替换原文」，自动将焦点切回原软件并粘贴替换选中文本。
+  - **内置「自然语言生成扩展」与 QuickJS 沙箱试跑日志框**：在「设置 → 扩展管理」输入一句话即可调用全局 AI 生成扩展代码，支持免安装直接沙箱试跑并查看返回值、`console.log` 日志与耗时。
+  - 新增离线本地朗读（按需懒加载语音宿主，不常驻额外 WebView2）、临时置顶备忘便签（默认停用按需勾选）、配置与扩展 zip 一键导出/导入（自动剥离密钥，导入前自动备份并即时重载扩展状态）。
+- **安全加固**：主配置 API Key 与百度密钥统一改用 Windows DPAPI 加密落盘（兼容手改明文自动迁移）；扩展 `command` / `builtin` / `url` / `ai` / `after` 全链路权限收口，含 shell 能力的扩展安装/导入需二次确认；`openPath` 禁止 UNC 网络路径、协议 URI 与可执行/脚本后缀；Zip 解压增加实际输出字节上限防 Zip 炸弹；开启严格前端 CSP（`script-src 'self'`）；`test_set_selection` 在 release 构建期剔除。
+- **稳定性与体验**：修复两处 UTF-8 字节切片潜在 panic；新增单实例互斥锁（兼容重启交接）；支持 Per-Monitor DPI 定位；剪贴板还原附加 Win+V 忽略标记并限制超大剪贴板快照上限；`save_to` 原子写失败回传错误、配置热重载写坏同步落盘 `config.invalid.json`。
 
 ### v0.2 更新记录（2026-12-25）
 - 新增自有扩展体系（QuickJS 按需即用即毁，零常驻引擎内存、零额外 WebView2 沙箱窗口），支持 JS / URL / AI / 内置 / 命令五种动作、折叠子菜单、参数与 DPAPI 密钥、正则与来源应用显隐、热加载目录监听。

@@ -219,13 +219,49 @@ pub fn default_config() -> Config {
     }
 }
 
+pub(crate) fn decrypt_config(cfg: &mut Config) {
+    for p in &mut cfg.providers {
+        if p.api_key.starts_with("dpapi:") {
+            p.api_key = crate::ext::decrypt_secret(&p.api_key);
+        }
+    }
+    if cfg.settings.baidu_secret.starts_with("dpapi:") {
+        cfg.settings.baidu_secret = crate::ext::decrypt_secret(&cfg.settings.baidu_secret);
+    }
+}
+
+pub(crate) fn encrypt_config_for_disk(cfg: &Config) -> Config {
+    let mut out = cfg.clone();
+    for p in &mut out.providers {
+        if !p.api_key.is_empty() && !p.api_key.starts_with("dpapi:") {
+            if let Ok(enc) = crate::ext::encrypt_secret(&p.api_key) {
+                p.api_key = enc;
+            }
+        }
+    }
+    if !out.settings.baidu_secret.is_empty() && !out.settings.baidu_secret.starts_with("dpapi:") {
+        if let Ok(enc) = crate::ext::encrypt_secret(&out.settings.baidu_secret) {
+            out.settings.baidu_secret = enc;
+        }
+    }
+    out
+}
+
+fn has_plaintext_secret(cfg: &Config) -> bool {
+    cfg.providers.iter().any(|p| !p.api_key.is_empty() && !p.api_key.starts_with("dpapi:"))
+        || (!cfg.settings.baidu_secret.is_empty() && !cfg.settings.baidu_secret.starts_with("dpapi:"))
+}
+
 pub fn load_or_create(path: &Path) -> Config {
     if path.exists() {
         if let Ok(s) = std::fs::read_to_string(path) {
             match serde_json::from_str::<Config>(&s) {
                 Ok(mut c) => {
-                    if ensure_builtin_actions(&mut c) {
-                        save_to(path, &c);
+                    let had_plain = has_plaintext_secret(&c);
+                    decrypt_config(&mut c);
+                    let migrated = ensure_builtin_actions(&mut c);
+                    if migrated || had_plain {
+                        let _ = save_to(path, &c);
                     }
                     return c;
                 }
@@ -238,20 +274,24 @@ pub fn load_or_create(path: &Path) -> Config {
         }
     }
     let cfg = default_config();
-    save_to(path, &cfg);
+    let _ = save_to(path, &cfg);
     cfg
 }
 
-pub fn save_to(path: &Path, cfg: &Config) {
+pub fn save_to(path: &Path, cfg: &Config) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
     }
-    if let Ok(s) = serde_json::to_string_pretty(cfg) {
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, s).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+    let disk_cfg = encrypt_config_for_disk(cfg);
+    let s = serde_json::to_string_pretty(&disk_cfg).map_err(|e| format!("序列化配置失败：{e}"))?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, s.as_bytes()).map_err(|e| format!("写入临时配置失败：{e}"))?;
+    if let Err(rename_err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(path, s.as_bytes())
+            .map_err(|e| format!("保存配置失败（rename: {rename_err}; write: {e}）"))?;
     }
+    Ok(())
 }
 
 pub fn spawn_watcher(path: PathBuf) {
@@ -266,11 +306,14 @@ pub fn spawn_watcher(path: PathBuf) {
             last = cur;
             let Ok(s) = std::fs::read_to_string(&path) else { continue };
             match serde_json::from_str::<Config>(&s) {
-                Ok(cfg) => {
+                Ok(mut cfg) => {
+                    decrypt_config(&mut cfg);
                     *state::state().config.lock().unwrap() = cfg;
                     let _ = state::app().emit("config-updated", serde_json::json!({}));
                 }
                 Err(e) => {
+                    let bad = path.with_extension("invalid.json");
+                    let _ = std::fs::write(&bad, &s);
                     let _ = state::app().emit("config-error", serde_json::json!({ "msg": e.to_string() }));
                 }
             }
@@ -302,10 +345,32 @@ mod tests {
         for a in &mut c_mod.actions {
             if a.builtin == "speak" { a.enabled = true; }
         }
-        save_to(&p, &c_mod);
+        let _ = save_to(&p, &c_mod);
         let c2 = load_or_create(&p);
         assert_eq!(c2.actions.iter().filter(|a| a.builtin == "speak").count(), 1);
         assert!(c2.actions.iter().any(|a| a.builtin == "speak" && a.enabled));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_secrets_encrypt_on_disk_and_decrypt_on_load() {
+        let dir = std::env::temp_dir().join(format!("cliplens-cfg-dpapi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        let mut cfg = default_config();
+        cfg.providers[0].api_key = "sk-plain-test-999".into();
+        cfg.settings.baidu_secret = "baidu-plain-888".into();
+        save_to(&p, &cfg).unwrap();
+
+        let disk_raw = std::fs::read_to_string(&p).unwrap();
+        assert!(!disk_raw.contains("sk-plain-test-999"));
+        assert!(!disk_raw.contains("baidu-plain-888"));
+        assert!(disk_raw.contains("dpapi:"));
+
+        let loaded = load_or_create(&p);
+        assert_eq!(loaded.providers[0].api_key, "sk-plain-test-999");
+        assert_eq!(loaded.settings.baidu_secret, "baidu-plain-888");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

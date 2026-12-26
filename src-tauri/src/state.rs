@@ -34,6 +34,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub pending_text: Mutex<Option<String>>,
     pub pending_app: Mutex<String>,
+    pub pending_url: Mutex<String>,
+    pub pending_hwnd: Mutex<isize>,
     pub pending_toolbar: Mutex<Option<serde_json::Value>>,
     pub pending_bubble: Mutex<Option<serde_json::Value>>,
     pub pending_memos: Mutex<HashMap<String, String>>,

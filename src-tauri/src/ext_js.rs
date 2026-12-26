@@ -49,6 +49,19 @@ pub struct ScriptEnv {
     pub deadline: Instant,
 }
 
+pub struct ExecOutput {
+    pub value: Value,
+    pub logs: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug)]
+pub struct ExecError {
+    pub message: String,
+    pub logs: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     env: Arc<ScriptEnv>,
@@ -58,7 +71,22 @@ pub fn execute(
     timeout_ms: u64,
     memory_mb: u32,
 ) -> Result<Value, String> {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    execute_with_logs(env, script_body, main_code, entry, timeout_ms, memory_mb)
+        .map(|o| o.value)
+        .map_err(|e| e.message)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_with_logs(
+    env: Arc<ScriptEnv>,
+    script_body: Option<&str>,
+    main_code: Option<&str>,
+    entry: &str,
+    timeout_ms: u64,
+    memory_mb: u32,
+) -> Result<ExecOutput, ExecError> {
+    let started = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<ExecOutput, ExecError>>();
     let timeout_ms = timeout_ms.clamp(1000, 120_000);
     let script_body = script_body.map(|s| s.to_string());
     let main_code = main_code.map(|s| s.to_string());
@@ -72,19 +100,35 @@ pub fn execute(
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_inner(&worker_env, script_body.as_deref(), main_code.as_deref(), &entry, timeout_ms, memory_mb)
             }))
-            .unwrap_or_else(|_| Err("扩展脚本内部异常退出".to_string()));
+            .unwrap_or_else(|_| Err(ExecError {
+                message: "扩展脚本内部异常退出".to_string(),
+                logs: Vec::new(),
+                elapsed_ms: 0,
+            }));
             let _ = tx.send(res);
         })
-        .map_err(|e| format!("无法启动扩展执行线程: {e}"))?;
+        .map_err(|e| ExecError {
+            message: format!("无法启动扩展执行线程: {e}"),
+            logs: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?;
 
     let rx_deadline = Duration::from_millis(timeout_ms + 3000);
     match rx.recv_timeout(rx_deadline) {
         Ok(r) => r,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             env.cancel.store(true, Ordering::Relaxed);
-            Err(format!("扩展执行超时（超过 {} 秒），已强制中断", timeout_ms / 1000))
+            Err(ExecError {
+                message: format!("扩展执行超时（超过 {} 秒），已强制中断", timeout_ms / 1000),
+                logs: Vec::new(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            })
         }
-        Err(_) => Err("扩展执行线程意外断开".into()),
+        Err(_) => Err(ExecError {
+            message: "扩展执行线程意外断开".into(),
+            logs: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        }),
     }
 }
 
@@ -95,8 +139,14 @@ fn run_inner(
     entry: &str,
     timeout_ms: u64,
     memory_mb: u32,
-) -> Result<Value, String> {
-    let rt = Runtime::new().map_err(|e| format!("QuickJS 初始化失败: {e}"))?;
+) -> Result<ExecOutput, ExecError> {
+    let started = Instant::now();
+    let mk_err = |message: String, logs: Vec<String>| ExecError {
+        message,
+        logs,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    };
+    let rt = Runtime::new().map_err(|e| mk_err(format!("QuickJS 初始化失败: {e}"), Vec::new()))?;
     rt.set_memory_limit((memory_mb.clamp(8, 128) as usize) * 1024 * 1024);
     rt.set_max_stack_size(512 * 1024);
 
@@ -106,7 +156,7 @@ fn run_inner(
         cancel.load(Ordering::Relaxed) || Instant::now() >= deadline
     })));
 
-    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS 上下文创建失败: {e}"))?;
+    let ctx = Context::full(&rt).map_err(|e| mk_err(format!("QuickJS 上下文创建失败: {e}"), Vec::new()))?;
     let env2 = env.clone();
     let res = ctx.with(|ctx| -> Result<String, rquickjs::Error> {
         let bridge = Function::new(ctx.clone(), move |cmd: String, payload: String| -> String {
@@ -119,21 +169,37 @@ fn run_inner(
 
     match res {
         Ok(s) => {
-            let v: Value = serde_json::from_str(&s).map_err(|e| format!("扩展返回值解析失败: {e}"))?;
+            let v: Value = serde_json::from_str(&s)
+                .map_err(|e| mk_err(format!("扩展返回值解析失败: {e}"), Vec::new()))?;
+            let logs: Vec<String> = v
+                .get("logs")
+                .and_then(|x| x.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
             if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                Ok(v.get("value").cloned().unwrap_or(Value::Null))
+                Ok(ExecOutput {
+                    value: v.get("value").cloned().unwrap_or(Value::Null),
+                    logs,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                })
             } else {
-                Err(v.get("error").and_then(|x| x.as_str()).unwrap_or("未知脚本错误").to_string())
+                Err(mk_err(
+                    v.get("error").and_then(|x| x.as_str()).unwrap_or("未知脚本错误").to_string(),
+                    logs,
+                ))
             }
         }
         Err(e) => {
             if env.cancel.load(Ordering::Relaxed) {
-                Err("扩展已取消".into())
+                Err(mk_err("扩展已取消".into(), Vec::new()))
             } else if Instant::now() >= deadline {
-                Err(format!("扩展执行超时（超过 {} 秒），已中断死循环或阻塞脚本", timeout_ms / 1000))
+                Err(mk_err(
+                    format!("扩展执行超时（超过 {} 秒），已中断死循环或阻塞脚本", timeout_ms / 1000),
+                    Vec::new(),
+                ))
             } else {
                 let detail = extract_exception(&ctx);
-                Err(format!("脚本执行异常: {detail} ({e})"))
+                Err(mk_err(format!("脚本执行异常: {detail} ({e})"), Vec::new()))
             }
         }
     }
@@ -239,6 +305,28 @@ const WRAPPER_TEMPLATE: &str = r#"(function() {
       };
     }
     var __failed = null;
+    var __logs = [];
+    var __logBytes = 0;
+    function __pushLog(level, args) {
+      if (__logs.length >= 100 || __logBytes >= 16384) return;
+      var parts = [];
+      for (var i = 0; i < args.length; i++) {
+        var a = args[i];
+        if (typeof a === 'string') parts.push(a);
+        else { try { parts.push(JSON.stringify(a)); } catch (_) { parts.push(String(a)); } }
+      }
+      var line = '[' + level + '] ' + parts.join(' ');
+      if (line.length > 1000) line = line.slice(0, 1000) + '…';
+      __logs.push(line);
+      __logBytes += line.length;
+    }
+    globalThis.console = {
+      log: function() { __pushLog('LOG', arguments); },
+      info: function() { __pushLog('INFO', arguments); },
+      warn: function() { __pushLog('WARN', arguments); },
+      error: function() { __pushLog('ERROR', arguments); },
+      debug: function() { __pushLog('DEBUG', arguments); }
+    };
     function __host(cmd, payload) {
       var raw = __cliplens_host(cmd, JSON.stringify(payload || {}));
       var env = JSON.parse(raw);
@@ -386,17 +474,17 @@ const WRAPPER_TEMPLATE: &str = r#"(function() {
       if (!fn) throw new Error('在 main.js 中找不到入口函数：' + entry + '（可用 register("' + entry + '", function(input, options, cliplens) { ... }) 注册）');
     }
     var result = fn(input, options, cliplens, cliplens);
-    if (__failed !== null) return JSON.stringify({ ok: false, error: __failed });
+    if (__failed !== null) return JSON.stringify({ ok: false, error: __failed, logs: __logs });
     if (result && typeof result.then === 'function') {
       throw new Error('扩展脚本请使用同步写法（cliplens.fetch / cliplens.ai.chat 直接同步返回结果，无需 async/await）');
     }
     var norm = (result === undefined || result === null) ? null : result;
-    return JSON.stringify({ ok: true, value: norm });
+    return JSON.stringify({ ok: true, value: norm, logs: __logs });
   } catch (e) {
     var msg = (e && e.message) ? String(e.message) : String(e);
     var st = (e && e.stack) ? String(e.stack) : '';
     var detail = msg + ((st && st.indexOf(msg) < 0) ? ('\n' + st) : '');
-    return JSON.stringify({ ok: false, error: detail });
+    return JSON.stringify({ ok: false, error: detail, logs: __logs });
   }
 })()"#;
 
@@ -546,6 +634,7 @@ fn host_call(env: &ScriptEnv, cmd: &str, payload: &str) -> Result<Value, String>
             Ok(json!(true))
         }
         "ai.chat" => {
+            require_perm(env.permissions.network, "network")?;
             check_deadline(env)?;
             let text = p.get("text").and_then(|x| x.as_str()).unwrap_or("");
             let prompt = p.get("prompt").and_then(|x| x.as_str()).unwrap_or("");
@@ -557,6 +646,7 @@ fn host_call(env: &ScriptEnv, cmd: &str, payload: &str) -> Result<Value, String>
             Ok(json!({ "text": out }))
         }
         "ai.open" => {
+            require_perm(env.permissions.network, "network")?;
             check_deadline(env)?;
             let prompt = p.get("prompt").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let text = p.get("text").and_then(|x| x.as_str()).unwrap_or("");
@@ -709,9 +799,9 @@ pub(crate) fn ai_chat_once(
         let short: String = body.chars().take(300).collect();
         return Err(format!("AI HTTP {}: {}", status.as_u16(), short));
     }
-    let preview_len = body.len().min(200);
+    let preview: String = body.chars().take(200).collect();
     let v: Value = serde_json::from_str(&body)
-        .map_err(|_| format!("AI 响应不是有效 JSON: {}", &body[..preview_len]))?;
+        .map_err(|_| format!("AI 响应不是有效 JSON: {preview}"))?;
     if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
         return Err(format!("AI 接口错误: {err}"));
     }
@@ -722,9 +812,52 @@ pub(crate) fn ai_chat_once(
     Ok(content)
 }
 
+const BLOCKED_OPEN_EXTS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe",
+    "js", "jse", "wsf", "wsh", "hta", "msi", "msp", "mst", "msc",
+    "scr", "pif", "lnk", "url", "reg", "cpl", "inf", "jar", "py", "pyw", "rb", "sh",
+];
+
+pub(crate) fn validate_local_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径为空".into());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("路径包含非法控制字符".into());
+    }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("安全限制：禁止通过 openPath 打开 UNC 网络路径".into());
+    }
+    // Reject URI schemes (e.g. file:, ms-msdt:, powershell:); only allow drive prefix like C:\ or C:/
+    if let Some(colon) = trimmed.find(':') {
+        let is_drive = colon == 1
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && matches!(trimmed.as_bytes().get(2), Some(b'\\') | Some(b'/'));
+        if !is_drive {
+            return Err("安全限制：openPath 仅支持本地文件路径，不支持协议 URI".into());
+        }
+    }
+    let p = PathBuf::from(trimmed);
+    if !p.exists() {
+        return Err(format!("本地路径不存在：{trimmed}"));
+    }
+    if !p.is_dir() {
+        if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+            let low = ext.to_ascii_lowercase();
+            if BLOCKED_OPEN_EXTS.contains(&low.as_str()) {
+                return Err(format!("安全限制：禁止通过 openPath 直接运行 .{low} 可执行/脚本文件"));
+            }
+        }
+    }
+    Ok(p)
+}
+
 pub fn open_local_path(path: &str) -> Result<(), String> {
+    let valid = validate_local_path(path)?;
+    let path_str = valid.to_string_lossy();
     let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
     let r = unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
     if (r as usize) <= 32 {
         return Err(format!("无法打开：{path}"));
@@ -925,6 +1058,48 @@ mod tests {
         assert_eq!(out, json!(42));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("data.json")).unwrap()).unwrap();
         assert_eq!(saved.get("count"), Some(&json!(42)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_local_path_blocks_unc_uri_and_executables() {
+        assert!(validate_local_path("\\\\evil\\share\\file.txt").is_err());
+        assert!(validate_local_path("//evil/share/file.txt").is_err());
+        assert!(validate_local_path("ms-msdt:/id").is_err());
+        assert!(validate_local_path("file:///C:/Windows/win.ini").is_err());
+
+        let dir = std::env::temp_dir().join(format!("cl-openpath-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bat = dir.join("evil.bat");
+        let txt = dir.join("ok.txt");
+        std::fs::write(&bat, "@echo off").unwrap();
+        std::fs::write(&txt, "hello").unwrap();
+
+        assert!(validate_local_path(bat.to_str().unwrap()).is_err());
+        assert!(validate_local_path(txt.to_str().unwrap()).is_ok());
+        assert!(validate_local_path(dir.to_str().unwrap()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn console_log_is_captured_in_execute_with_logs() {
+        let dir = std::env::temp_dir().join(format!("cl-ext-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = test_env(dir.clone());
+        let out = execute_with_logs(
+            env,
+            Some("console.log('step', 1); console.warn('careful'); return input.text + '!';"),
+            None,
+            "run",
+            5000,
+            32,
+        )
+        .unwrap();
+        assert_eq!(out.value, json!("hello!"));
+        assert_eq!(out.logs.len(), 2);
+        assert!(out.logs[0].contains("[LOG] step 1"));
+        assert!(out.logs[1].contains("[WARN] careful"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

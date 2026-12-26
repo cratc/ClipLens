@@ -14,7 +14,7 @@ pub fn get_config() -> Config {
 
 #[tauri::command]
 pub fn save_config(config: Config) -> Result<(), String> {
-    crate::config::save_to(&state().config_path, &config);
+    crate::config::save_to(&state().config_path, &config)?;
     apply_autostart(config.settings.auto_start);
     *state().config.lock().unwrap() = config;
     let _ = app().emit("config-updated", json!({}));
@@ -115,7 +115,8 @@ pub async fn run_action(id: String, writing: Option<bool>) -> Result<(), String>
 }
 
 /// Test-only helper: sets pending_text when CLIPLENS_TEST_ACCEPT_INJECTED=1 is present.
-/// In normal/release user runs the env var is unset, so it always refuses.
+/// Compiled out of release builds.
+#[cfg(debug_assertions)]
 #[tauri::command]
 pub fn test_set_selection(text: String) -> Result<(), String> {
     let allowed = std::env::var("CLIPLENS_TEST_ACCEPT_INJECTED").map(|v| v == "1").unwrap_or(false);
@@ -547,11 +548,16 @@ pub(crate) fn open_external_url(u: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn url_log_summary(u: &str) -> String {
+    let base = u.split('?').next().unwrap_or(u);
+    base.chars().take(160).collect()
+}
+
 fn run_url_action(action: &Action, text: &str) -> Result<(), String> {
     let plan = plan_web_url(&action.url, &action.prompt, text)?;
     match plan {
         WebUrlPlan::Open(u) => {
-            crate::diag::log(format!("url action: open {}", &u[..u.len().min(160)]));
+            crate::diag::log(format!("url action: open {}", url_log_summary(&u)));
             open_external_url(&u)?;
             Ok(())
         }

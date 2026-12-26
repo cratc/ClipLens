@@ -64,7 +64,28 @@ function aiEl(t) {
     copy.textContent = '已复制 ✓';
     setTimeout(() => (copy.textContent = '复制'), 1500);
   };
-  tools.appendChild(copy);
+  const replaceBtn = document.createElement('button');
+  replaceBtn.className = 'btn btn-sm';
+  replaceBtn.textContent = '替换原文';
+  replaceBtn.title = '将本条回答直接粘贴替换回原软件中的选中文本';
+  replaceBtn.onclick = () => {
+    const content = (t.answer || '').trim();
+    if (!content) return;
+    replaceBtn.disabled = true;
+    invoke('ai_replace_selection', { sessionId: label, text: content })
+      .then(() => {
+        replaceBtn.textContent = '已替换 ✓';
+        setTimeout(() => {
+          replaceBtn.textContent = '替换原文';
+          replaceBtn.disabled = false;
+        }, 1500);
+      })
+      .catch((err) => {
+        replaceBtn.disabled = false;
+        showError(String(err));
+      });
+  };
+  tools.append(copy, replaceBtn);
   wrap.appendChild(tools);
   return wrap;
 }
@@ -272,5 +293,9 @@ listen('ai-event', onEvent)
     invoke('ai_ready', { sessionId: label }).catch(() => {});
   })
   .catch((e) => {
-    msgs.innerHTML = '<div class="hint">会话加载失败：' + e + '</div>';
+    msgs.replaceChildren();
+    const h = document.createElement('div');
+    h.className = 'hint';
+    h.textContent = '会话加载失败：' + String(e);
+    msgs.appendChild(h);
   });

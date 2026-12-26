@@ -243,28 +243,89 @@ fn modifiers_down() -> bool {
     }
 }
 
-fn foreground_exe() -> String {
+fn foreground_info() -> (isize, String) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return String::new();
+            return (0, String::new());
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return String::new();
+            return (hwnd as isize, String::new());
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
         CloseHandle(h);
         if ok == 0 {
-            return String::new();
+            return (hwnd as isize, String::new());
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit('\\').next().unwrap_or("").to_lowercase()
+        (hwnd as isize, path.rsplit('\\').next().unwrap_or("").to_lowercase())
     }
+}
+
+fn capture_via_clipboard(exe: &str) -> Option<String> {
+    let seq0 = clipboard::seq();
+    let snap = match clipboard::snapshot() {
+        Ok(s) => s,
+        Err(e) => {
+            diag::log(format!("capture skip: clipboard snapshot failed: {e} ({exe})"));
+            return None;
+        }
+    };
+    if !snap.skipped.is_empty() {
+        diag::log(format!(
+            "capture note: skipped clipboard formats {:?} ({exe})",
+            snap.skipped
+        ));
+    }
+    // Let physically held modifiers (Shift/Alt/Win/Ctrl) go up first so our
+    // simulated Ctrl+C is not turned into Ctrl+Shift+C / Ctrl+Alt+C etc.
+    let mut held = false;
+    for _ in 0..30 {
+        if !modifiers_down() {
+            held = false;
+            break;
+        }
+        held = true;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if held {
+        diag::log(format!("capture skip: modifier keys still held ({exe})"));
+        return None;
+    }
+    let sent = clipboard::send_ctrl_c();
+    if sent != 4 {
+        diag::log(format!("capture warn: SendInput returned {sent} ({exe})"));
+    }
+
+    let mut changed = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(10));
+        if clipboard::seq() != seq0 {
+            changed = true;
+            break;
+        }
+    }
+    if !changed {
+        diag::log(format!("capture skip: clipboard unchanged after 1000ms ({exe})"));
+        return None;
+    }
+    let text = clipboard::read_text().unwrap_or_default();
+    let seq1 = clipboard::seq();
+    std::thread::sleep(Duration::from_millis(30));
+    // Only restore if nobody else touched the clipboard in between.
+    if clipboard::seq() == seq1 {
+        clipboard::restore(&snap);
+    }
+    if text.trim().is_empty() {
+        diag::log(format!("capture skip: empty text ({exe})"));
+        return None;
+    }
+    Some(text)
 }
 
 fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
@@ -272,12 +333,13 @@ fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
         .unwrap_or_default();
+    let uia = crate::uia::UiaSession::new();
     while rx.recv().is_ok() {
         // Debounce: drain any burst of queued selection events.
         while rx.try_recv().is_ok() {}
         std::thread::sleep(Duration::from_millis(90));
 
-        let exe = foreground_exe();
+        let (fg_hwnd, exe) = foreground_info();
         if exe.is_empty() || exe == own_exe {
             diag::log(format!("capture skip: foreground exe empty/own ({exe})"));
             continue;
@@ -289,70 +351,25 @@ fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
         }
 
         let t0 = Instant::now();
-        let seq0 = clipboard::seq();
-        let snap = match clipboard::snapshot() {
-            Ok(s) => s,
-            Err(e) => {
-                diag::log(format!("capture skip: clipboard snapshot failed: {e} ({exe})"));
-                continue;
-            }
+        // 1. UI Automation primary path: zero clipboard touch, fast & Win+V clean.
+        // 2. Fallback to simulated Ctrl+C for apps that do not expose TextPattern.
+        let (text, method) = if let Some(t) = uia.try_read_selection() {
+            (t, "uia")
+        } else if let Some(t) = capture_via_clipboard(&exe) {
+            (t, "ctrl-c")
+        } else {
+            continue;
         };
-        if !snap.skipped.is_empty() {
-            diag::log(format!(
-                "capture note: skipped clipboard formats {:?} ({exe})",
-                snap.skipped
-            ));
-        }
-        // Let physically held modifiers (Shift/Alt/Win/Ctrl) go up first so our
-        // simulated Ctrl+C is not turned into Ctrl+Shift+C / Ctrl+Alt+C etc.
-        let mut held = false;
-        for _ in 0..30 {
-            if !modifiers_down() {
-                held = false;
-                break;
-            }
-            held = true;
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if held {
-            diag::log(format!("capture skip: modifier keys still held ({exe})"));
-            continue;
-        }
-        let sent = clipboard::send_ctrl_c();
-        if sent != 4 {
-            diag::log(format!("capture warn: SendInput returned {sent} ({exe})"));
-        }
-
-        let mut changed = false;
-        for _ in 0..100 {
-            std::thread::sleep(Duration::from_millis(10));
-            if clipboard::seq() != seq0 {
-                changed = true;
-                break;
-            }
-        }
-        if !changed {
-            diag::log(format!("capture skip: clipboard unchanged after 1000ms ({exe})"));
-            continue;
-        }
-        let text = clipboard::read_text().unwrap_or_default();
-        let seq1 = clipboard::seq();
-        std::thread::sleep(Duration::from_millis(30));
-        // Only restore if nobody else touched the clipboard in between.
-        if clipboard::seq() == seq1 {
-            clipboard::restore(&snap);
-        }
-        if text.trim().is_empty() {
-            diag::log(format!("capture skip: empty text ({exe})"));
-            continue;
-        }
+        let page_url = uia.try_read_browser_url(fg_hwnd, &exe).unwrap_or_default();
         diag::log(format!(
-            "capture ok: {} chars in {}ms ({exe})",
+            "capture ok ({method}): {} chars in {}ms ({exe})",
             text.chars().count(),
             t0.elapsed().as_millis()
         ));
         *state().pending_text.lock().unwrap() = Some(text.clone());
         *state().pending_app.lock().unwrap() = exe.clone();
+        *state().pending_url.lock().unwrap() = page_url.clone();
+        *state().pending_hwnd.lock().unwrap() = fg_hwnd;
         let mut actions: Vec<serde_json::Value> = cfg.actions.iter()
             .filter(|a| a.enabled)
             .map(|a| {
@@ -366,7 +383,7 @@ fn capture_worker(rx: std::sync::mpsc::Receiver<POINT>) {
                 v
             })
             .collect();
-        actions.extend(crate::ext::toolbar_items(&text, &exe));
+        actions.extend(crate::ext::toolbar_items(&text, &exe, &page_url));
         let st = &cfg.settings;
         let payload = serde_json::json!({
             "text": text,

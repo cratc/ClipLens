@@ -6,6 +6,10 @@ use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Ole::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
+// Cap clipboard snapshot size so huge images/buffers do not cause memory spikes or hangs.
+const MAX_SNAPSHOT_FORMAT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
 // GDI-object formats are handles (or structs holding handles), not plain global
 // memory blocks, so they cannot be snapshotted as raw bytes. They are skipped
 // (the rest of the clipboard is still preserved); a clipboard holding *only* such
@@ -52,6 +56,8 @@ pub fn snapshot() -> Result<Snapshot, String> {
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut skipped: Vec<u32> = Vec::new();
     let mut had_formats = false;
+    let mut total_bytes = 0usize;
+    let mut oversized = false;
     unsafe {
         let mut fmt = EnumClipboardFormats(0);
         while fmt != 0 {
@@ -64,22 +70,30 @@ pub fn snapshot() -> Result<Snapshot, String> {
                     skipped.push(fmt);
                 } else {
                     let size = GlobalSize(h);
-                    let p = GlobalLock(h);
-                    if p.is_null() || size == 0 {
-                        if !p.is_null() {
-                            GlobalUnlock(h);
-                        }
+                    if size == 0 {
+                        skipped.push(fmt);
+                    } else if size > MAX_SNAPSHOT_FORMAT_BYTES || total_bytes.saturating_add(size) > MAX_SNAPSHOT_TOTAL_BYTES {
+                        oversized = true;
                         skipped.push(fmt);
                     } else {
-                        let bytes = std::slice::from_raw_parts(p as *const u8, size).to_vec();
-                        GlobalUnlock(h);
-                        out.push((fmt, bytes));
+                        let p = GlobalLock(h);
+                        if p.is_null() {
+                            skipped.push(fmt);
+                        } else {
+                            let bytes = std::slice::from_raw_parts(p as *const u8, size).to_vec();
+                            GlobalUnlock(h);
+                            total_bytes = total_bytes.saturating_add(size);
+                            out.push((fmt, bytes));
+                        }
                     }
                 }
             }
             fmt = EnumClipboardFormats(fmt);
         }
         CloseClipboard();
+    }
+    if oversized {
+        return Err("clipboard data exceeds snapshot size limit (skipping to preserve user data)".into());
     }
     if had_formats && out.is_empty() {
         return Err(format!(
@@ -88,6 +102,45 @@ pub fn snapshot() -> Result<Snapshot, String> {
         ));
     }
     Ok(Snapshot { formats: out, skipped })
+}
+
+fn register_clip_format(name: &str) -> u32 {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
+}
+
+/// Mark a restored clipboard entry so Windows Win+V history / cloud sync / monitors
+/// do not record the temporary selection restore as a brand-new user copy.
+unsafe fn mark_ignore_history() {
+    use std::sync::OnceLock;
+    static EXCLUDE_MONITOR: OnceLock<u32> = OnceLock::new();
+    static CAN_HISTORY: OnceLock<u32> = OnceLock::new();
+    static CAN_CLOUD: OnceLock<u32> = OnceLock::new();
+
+    let fmts = [
+        *EXCLUDE_MONITOR.get_or_init(|| register_clip_format("ExcludeClipboardContentFromMonitorProcessing")),
+        *CAN_HISTORY.get_or_init(|| register_clip_format("CanIncludeInClipboardHistory")),
+        *CAN_CLOUD.get_or_init(|| register_clip_format("CanUploadToCloudClipboard")),
+    ];
+    for fmt in fmts {
+        if fmt == 0 {
+            continue;
+        }
+        let h = GlobalAlloc(GMEM_MOVEABLE, 4);
+        if h.is_null() {
+            continue;
+        }
+        let p = GlobalLock(h);
+        if p.is_null() {
+            GlobalFree(h);
+            continue;
+        }
+        *(p as *mut u32) = 0;
+        GlobalUnlock(h);
+        if SetClipboardData(fmt, h).is_null() {
+            GlobalFree(h);
+        }
+    }
 }
 
 pub fn restore(snap: &Snapshot) -> bool {
@@ -112,6 +165,7 @@ pub fn restore(snap: &Snapshot) -> bool {
                 GlobalFree(h);
             }
         }
+        mark_ignore_history();
         CloseClipboard();
     }
     true

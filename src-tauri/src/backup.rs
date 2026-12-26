@@ -241,7 +241,7 @@ pub(crate) fn apply_backup_zip<R: Read + Seek>(reader: R, cfg_dir: &Path) -> Res
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| format!("读取条目失败：{e}"))?;
+        let entry = zip.by_index(i).map_err(|e| format!("读取条目失败：{e}"))?;
         if entry.unix_mode().map(|m| (m & 0o170000) == 0o120000).unwrap_or(false) {
             return Err("压缩包含符号链接，已拒绝".into());
         }
@@ -262,12 +262,18 @@ pub(crate) fn apply_backup_zip<R: Read + Seek>(reader: R, cfg_dir: &Path) -> Res
         if entry.size() > MAX_FILE_BYTES {
             return Err(format!("单个文件超过 16MB：{raw_name}"));
         }
-        total += entry.size();
+        let mut buf = Vec::with_capacity((entry.size().min(MAX_FILE_BYTES)) as usize);
+        entry
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("解压失败：{e}"))?;
+        if (buf.len() as u64) > MAX_FILE_BYTES {
+            return Err(format!("单个文件实际解压超过 16MB：{raw_name}"));
+        }
+        total = total.saturating_add(buf.len() as u64);
         if total > MAX_TOTAL_BYTES {
             return Err("解压总大小超过 64MB 上限".into());
         }
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf).map_err(|e| format!("解压失败：{e}"))?;
         entries.push((rel, buf));
     }
 
@@ -291,12 +297,16 @@ pub(crate) fn apply_backup_zip<R: Read + Seek>(reader: R, cfg_dir: &Path) -> Res
     }
     copy_dir_recursive(&cfg_dir.join("extensions"), &backup_dir.join("extensions"))?;
 
-    // 2. 保留本机已填写的 API Key / 密钥（包内对应字段为空时）
+    // 2. 保留本机已填写的 API Key / 密钥（包内对应字段为空时，兼容本机 DPAPI 密文）
     let mut imported_cfg = imported_cfg;
+    crate::config::decrypt_config(&mut imported_cfg);
     let local_cfg = std::fs::read_to_string(cfg_dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<Config>(&s).ok())
-        .or_else(|| serde_json::from_slice(&cfg_bytes).ok());
+        .map(|mut c| {
+            crate::config::decrypt_config(&mut c);
+            c
+        });
     if let Some(local) = local_cfg.as_ref() {
         preserve_local_secrets(&mut imported_cfg, local);
     }
@@ -308,7 +318,8 @@ pub(crate) fn apply_backup_zip<R: Read + Seek>(reader: R, cfg_dir: &Path) -> Res
             continue;
         }
         let out_path = if rel.as_os_str() == "config.json" {
-            let serialized = serde_json::to_vec_pretty(&imported_cfg).map_err(|e| e.to_string())?;
+            let disk_cfg = crate::config::encrypt_config_for_disk(&imported_cfg);
+            let serialized = serde_json::to_vec_pretty(&disk_cfg).map_err(|e| e.to_string())?;
             atomic_write(&cfg_dir.join("config.json"), &serialized)?;
             count += 1;
             continue;
@@ -438,11 +449,12 @@ pub async fn import_config_zip() -> Result<Option<serde_json::Value>, String> {
         let cfg_dir = state::state().config_path.parent().ok_or("无法定位配置目录")?;
         let outcome = apply_backup_zip(file, cfg_dir)?;
 
-        // 同步刷新内存配置并通知前端
+        // 同步刷新内存配置与扩展状态（含 extension-state.json）并通知前端
         let cfg_path = state::state().config_path.clone();
         let new_cfg = crate::config::load_or_create(&cfg_path);
         *state::state().config.lock().unwrap() = new_cfg;
         let _ = state::app().emit("config-updated", serde_json::json!({}));
+        crate::ext::reload_all_from_disk();
 
         crate::diag::log(format!(
             "import_config_zip ok: {} files restored, backup at {}",
@@ -463,6 +475,7 @@ pub async fn import_config_zip() -> Result<Option<serde_json::Value>, String> {
 pub fn restart_cliplens(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
+        crate::release_single_instance_lock();
         app.restart();
     });
 }
@@ -540,7 +553,11 @@ mod tests {
         assert!(dst.join("extensions/memos-clip/main.js").exists());
         assert!(!dst.join("local/secrets.json").exists());
 
-        let after: Config = serde_json::from_str(&std::fs::read_to_string(dst.join("config.json")).unwrap()).unwrap();
+        let after_raw: Config = serde_json::from_str(&std::fs::read_to_string(dst.join("config.json")).unwrap()).unwrap();
+        // 磁盘上应为 DPAPI 密文，而非明文
+        assert!(after_raw.providers[0].api_key.starts_with("dpapi:"));
+        let mut after = after_raw;
+        crate::config::decrypt_config(&mut after);
         assert_eq!(after.providers[0].api_key, "sk-LOCAL-KEEP-ME");
         assert_eq!(after.settings.baidu_app_id, "20260001");
         // 百度 secret 本机原本没有，导入后仍为空，但不会被写入包外内容

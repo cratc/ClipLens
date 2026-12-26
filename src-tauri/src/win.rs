@@ -4,13 +4,28 @@ use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::state::*;
 
+pub fn scale_for_point(pt: POINT) -> f64 {
+    unsafe {
+        let m = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if !m.is_null() {
+            let mut dpi_x: u32 = 0;
+            let mut dpi_y: u32 = 0;
+            if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
+                return dpi_x as f64 / 96.0;
+            }
+        }
+        GetDpiForSystem() as f64 / 96.0
+    }
+}
+
 pub fn scale() -> f64 {
-    unsafe { GetDpiForSystem() as f64 / 96.0 }
+    let anchor = GEOM.lock().unwrap().anchor;
+    scale_for_point(anchor)
 }
 
 /// Make a window non-activating so the host app keeps focus and selection.

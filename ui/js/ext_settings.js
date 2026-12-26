@@ -43,6 +43,7 @@
     '- requirements 数组（满足才显示）："text"(非空)、"url"(网址)、"email"、"path"(存在的本地路径)。',
     '- regex: 正则字符串。选中内容必须匹配才显示该按钮；若匹配且脚本/url/ai 用原文，脚本里的 input.text 会自动收窄为第 1 个捕获组（无捕获组则第 0 个整体匹配），input.fullText 是完整原文。',
     '- requiredApps / excludedApps: 进程名数组（如 ["notepad.exe"] 或 ["msedge.exe"]），限定或排除某些软件里显示。',
+    '- requiredDomains / excludedDomains: 网站域名数组（如 ["github.com"]，自动匹配子域名），在浏览器划词时按当前页面域名显隐。',
     '- after（JS 返回值的后处理）：',
     '  "show-result"（默认：返回非空字符串时自动弹结果气泡展示，最省心）',
     '  "paste-result"（把返回字符串模拟 Ctrl+V 粘贴替换回原输入框，适合改写/翻译/转换文本）',
@@ -53,7 +54,8 @@
     '',
     '## 5. 脚本规则与 cliplens API（同步写法！不要写 async/await 或 Promise）',
     '- cliplens.fetch / cliplens.ai.chat 是同步返回的，直接拿结果，例如 const r = cliplens.fetch(url); const data = r.json();',
-    '- input: { text: 收窄后的文本, fullText: 完整原文, app: 来源程序exe名 }',
+    '- input: { text: 收窄后的文本, fullText: 完整原文, app: 来源程序exe名, url: 浏览器当前URL(非浏览器为空), domain: 当前域名 }',
+    '- 调试日志：可使用 console.log(...)，在扩展页「沙箱试跑」时可查看全部日志与耗时。',
     '- options: 用户配置的参数对象（按 options 里声明的类型给值，boolean 是布尔值）。',
     '- 网络：cliplens.fetch(url, { method:"POST", headers:{...}, body:"字符串", json:{...自动转JSON字符串}, timeout:15000毫秒, onChunk:function(chunk){...} })',
     '  返回 { ok, status, headers, text() 函数, json() 函数 }。传了 onChunk 函数则自动按流式分块回调（UTF-8 安全），全部收完后返回完整文本供 .text()/.json() 读取。',
@@ -164,9 +166,13 @@
     }
   };
 
-  function iconBadge(container, icon) {
-    const s = el('span', 'act-ic');
+  function iconBadge(container, icon, onClick) {
+    const s = el('span', onClick ? 'act-ic clickable' : 'act-ic');
     ICONS.render(s, icon || '•');
+    if (onClick) {
+      s.title = '点击修改扩展图标';
+      s.onclick = onClick;
+    }
     container.appendChild(s);
   }
 
@@ -188,6 +194,33 @@
       }
     }
     return out;
+  }
+
+  async function invokeWithShellConfirm(cmd, args) {
+    let cur = Object.assign({}, args);
+    for (let step = 0; step < 3; step++) {
+      try {
+        return await invoke(cmd, cur);
+      } catch (e) {
+        const msg = String(e || '');
+        if (msg.startsWith('CONVERT_CONFIRM_REQUIRED:')) {
+          if (!confirm(msg.slice('CONVERT_CONFIRM_REQUIRED:'.length))) {
+            throw new Error('已取消转换安装');
+          }
+          cur.allowConvert = true;
+          continue;
+        }
+        if (msg.startsWith('SHELL_CONFIRM_REQUIRED:')) {
+          if (!confirm(msg.slice('SHELL_CONFIRM_REQUIRED:'.length))) {
+            throw new Error('已取消安装');
+          }
+          cur.allowShell = true;
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new Error('确认流程中断');
   }
 
   function setStatus(text, isErr) {
@@ -212,7 +245,7 @@
       const card = el('div', 'card');
       const row = (() => {
         const r = el('div', 'row');
-        iconBadge(r, it.icon);
+        iconBadge(r, it.icon, it.invalid ? null : () => toggleForm('ic:' + it.id, it, 'ic'));
         r.appendChild(el('b', '', it.name));
         if (it.version) r.appendChild(el('span', 'muted', 'v' + it.version));
         if (it.builtin) r.appendChild(el('span', 'badge', '内置扩展'));
@@ -261,6 +294,12 @@
         ops.appendChild(b);
       }
       if (!it.invalid) {
+        const icBtn = el('button', 'btn btn-sm', '改图标');
+        icBtn.title = '修改扩展及各个动作的小图标（支持内置图标、Emoji 或本地图片）';
+        icBtn.onclick = () => toggleForm('ic:' + it.id, it, 'ic');
+        ops.appendChild(icBtn);
+      }
+      if (!it.invalid) {
         const edit = el('button', 'btn btn-sm', '编辑清单');
         edit.title = '直接改提示词 / script / 图标等，保存后热生效';
         edit.onclick = () => toggleForm('mf:' + it.id, it, 'mf');
@@ -269,7 +308,7 @@
       if (!it.invalid && it.sourceUrl) {
         const up = el('button', 'btn btn-sm', '按来源更新');
         up.onclick = async () => {
-          try { const r = await invoke('update_extension_source', { extId: it.id }); alert('已更新到 v' + r.version); await refresh(true); }
+          try { const r = await invokeWithShellConfirm('update_extension_source', { extId: it.id }); alert('已更新到 v' + r.version); await refresh(true); }
           catch (e) { alert('更新失败：' + e); }
         };
         ops.appendChild(up);
@@ -305,6 +344,7 @@
       card.appendChild(ops);
 
       if (openForms.has('opt:' + it.id)) card.appendChild(buildOptForm(it));
+      if (openForms.has('ic:' + it.id)) card.appendChild(buildIconForm(it));
       if (openForms.has('mf:' + it.id)) card.appendChild(buildManifestForm(it));
 
       box.appendChild(card);
@@ -312,8 +352,12 @@
   }
 
   function toggleForm(key, it, kind) {
-    openForms.clear();
-    openForms.add(key);
+    if (openForms.has(key)) {
+      openForms.clear();
+    } else {
+      openForms.clear();
+      openForms.add(key);
+    }
     renderList();
   }
 
@@ -393,6 +437,213 @@
     return f;
   }
 
+  function buildIconForm(it) {
+    const f = el('div', 'form');
+    let mf;
+    try {
+      mf = JSON.parse(it.manifestJson);
+    } catch (e) {
+      f.appendChild(el('div', 'hint', '清单 JSON 解析失败，无法可视化改图标：' + e.message));
+      return f;
+    }
+
+    f.appendChild(el('b', '', '修改图标 · ' + it.name));
+    f.appendChild(el('div', 'hint', '支持从下方点选内置图标、直接输入 Emoji / 短字，或上传本地小图（PNG/SVG/ICO/WebP）。点击下方标签可分别修改扩展主图标或每个工具条按钮图标。'));
+
+    const targets = [];
+    targets.push({
+      key: 'ext',
+      label: '扩展默认图标',
+      get: () => mf.icon || '',
+      set: (v) => { mf.icon = v || 'svg:sparkles'; }
+    });
+    const collectActions = (list, prefix) => {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (!a || typeof a !== 'object') continue;
+        const title = a.title || a.id || ('动作 ' + (i + 1));
+        targets.push({
+          key: prefix + i,
+          label: (prefix ? '↳ ' : '按钮：') + title,
+          get: () => a.icon || '',
+          set: (v) => { a.icon = v; }
+        });
+        if (Array.isArray(a.submenu) && a.submenu.length) {
+          collectActions(a.submenu, prefix + i + '.');
+        }
+      }
+    };
+    collectActions(mf.actions, '');
+
+    let activeIdx = targets.length > 1 ? 1 : 0;
+    const targetWrap = el('div', 'icon-targets');
+    const targetBtns = [];
+
+    const inputRow = el('div', 'row');
+    inputRow.style.gap = '8px';
+    inputRow.style.marginBottom = '6px';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.style.flex = '1';
+    inp.placeholder = '例如 svg:sparkles、🔍、B64，或点击右侧选择图片';
+
+    const fileInp = document.createElement('input');
+    fileInp.type = 'file';
+    fileInp.accept = 'image/png,image/svg+xml,image/jpeg,image/webp,image/gif,image/x-icon,.ico';
+    fileInp.hidden = true;
+
+    const uploadBtn = el('button', 'btn btn-sm', '上传图片');
+    uploadBtn.type = 'button';
+    uploadBtn.onclick = () => fileInp.click();
+
+    const syncAllBtn = el('button', 'btn btn-sm', '应用到全部动作');
+    syncAllBtn.type = 'button';
+    syncAllBtn.title = '把当前选中的图标同时应用到扩展本身和所有动作按钮';
+
+    inputRow.append(inp, uploadBtn, fileInp);
+    if (targets.length > 1) inputRow.appendChild(syncAllBtn);
+
+    const searchInp = document.createElement('input');
+    searchInp.type = 'search';
+    searchInp.className = 'icon-search';
+    searchInp.placeholder = '搜索内置图标（共 ' + ICONS.names.length + ' 个，支持中英文，如：代码 / json / 翻译 / 二维码 / 火箭）';
+
+    const picker = el('div', 'icon-picker');
+    const prevBox = el('div', 'icon-preview');
+    const prevSpan = document.createElement('span');
+    prevBox.appendChild(prevSpan);
+    const grid = el('div', 'icon-grid');
+
+    const iconBtns = [];
+    ICONS.names.forEach((name) => {
+      const label = ICONS.label(name);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = label + ' (' + name + ')';
+      b.dataset.icon = name;
+      b.dataset.kw = (name + ' ' + label).toLowerCase();
+      b.innerHTML = ICONS.svg(name);
+      b.onclick = () => {
+        inp.value = 'svg:' + name;
+        applyCurrentInput();
+      };
+      iconBtns.push(b);
+      grid.appendChild(b);
+    });
+    searchInp.oninput = () => {
+      const q = searchInp.value.trim().toLowerCase();
+      iconBtns.forEach((b) => { b.hidden = !!(q && !b.dataset.kw.includes(q)); });
+    };
+    picker.append(prevBox, grid);
+
+    function displayValueFor(idx) {
+      const v = (targets[idx].get() || '').trim();
+      if (v) return v;
+      return idx === 0 ? 'svg:sparkles' : (mf.icon || 'svg:sparkles');
+    }
+
+    function refreshTargetBadges() {
+      targetBtns.forEach((btn, idx) => {
+        btn.classList.toggle('on', idx === activeIdx);
+        const ic = btn.querySelector('.t-ic');
+        if (ic) ICONS.render(ic, displayValueFor(idx));
+      });
+    }
+
+    function syncPickerView() {
+      const raw = inp.value.trim();
+      const shown = raw || (activeIdx === 0 ? 'svg:sparkles' : (mf.icon || 'svg:sparkles'));
+      ICONS.render(prevSpan, shown);
+      const cur = ICONS.nameOf(shown);
+      grid.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.icon === cur));
+      if (cur) {
+        const on = grid.querySelector('button.on');
+        if (on) on.scrollIntoView({ block: 'nearest' });
+      }
+      refreshTargetBadges();
+    }
+
+    function applyCurrentInput() {
+      targets[activeIdx].set(inp.value.trim());
+      syncPickerView();
+    }
+
+    function selectTarget(idx) {
+      activeIdx = idx;
+      inp.value = targets[idx].get() || '';
+      syncPickerView();
+    }
+
+    targets.forEach((t, idx) => {
+      const b = el('button', 'icon-target-btn');
+      b.type = 'button';
+      const ic = el('span', 't-ic');
+      b.append(ic, document.createTextNode(t.label));
+      b.onclick = () => selectTarget(idx);
+      targetBtns.push(b);
+      targetWrap.appendChild(b);
+    });
+
+    inp.oninput = applyCurrentInput;
+
+    fileInp.onchange = () => {
+      const file = fileInp.files && fileInp.files[0];
+      fileInp.value = '';
+      if (!file) return;
+      if (file.size > 180 * 1024) {
+        alert('图片文件过大（上限 180KB），请选择小尺寸图标文件。');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        if (!/^data:image\/(png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,/i.test(res)) {
+          alert('不支持的图片格式，请使用 PNG / SVG / JPG / WebP / GIF / ICO。');
+          return;
+        }
+        if (res.length > 256 * 1024) {
+          alert('编码后图片超过 256KB 上限，请换更小的图片。');
+          return;
+        }
+        inp.value = res;
+        applyCurrentInput();
+      };
+      reader.readAsDataURL(file);
+    };
+
+    syncAllBtn.onclick = () => {
+      const v = inp.value.trim() || 'svg:sparkles';
+      targets.forEach((t) => t.set(v));
+      inp.value = v;
+      syncPickerView();
+    };
+
+    f.append(targetWrap, inputRow, searchInp, picker);
+
+    const save = el('button', 'btn btn-sm btn-primary', '保存图标并热生效');
+    save.type = 'button';
+    save.onclick = async () => {
+      try {
+        await invoke('save_extension_manifest', { extId: it.id, manifestText: JSON.stringify(mf, null, 2) });
+        openForms.clear();
+        await refresh(true);
+      } catch (e) {
+        alert('保存图标失败：' + e);
+      }
+    };
+    const cancel = el('button', 'btn btn-sm', '取消');
+    cancel.type = 'button';
+    cancel.style.marginLeft = '8px';
+    cancel.onclick = () => { openForms.clear(); renderList(); };
+    const actions = el('div', 'form-actions');
+    actions.append(save, cancel);
+    f.appendChild(actions);
+
+    selectTarget(activeIdx);
+    return f;
+  }
+
   function buildManifestForm(it) {
     const f = el('div', 'form');
     f.appendChild(el('b', '', '编辑清单（即时热生效） · ' + it.id));
@@ -444,7 +695,7 @@
       catch (e) { setStatus('manifest JSON 格式错误：' + e.message, true); return; }
       setStatus('正在安装…');
       try {
-        const r = await invoke('install_inline_extension', { manifest: m, mainJs: $e('extMainJsText').value || null });
+        const r = await invokeWithShellConfirm('install_inline_extension', { manifest: m, mainJs: $e('extMainJsText').value || null });
         openForms.clear();
         await refresh(true);
         setStatus('已安装并即时生效：' + r.name + '（v' + r.version + '）。划词选中文字即可看到新按钮！');
@@ -465,26 +716,100 @@
     $e('extImportZipBtn').onclick = async () => {
       const p = $e('extZipPath').value.trim();
       if (!p) { setStatus('请粘贴 .zip 或 .clipext 文件的完整路径', true); return; }
-      try { const r = await invoke('import_extension_zip', { path: p }); openForms.clear(); await refresh(true); setStatus('已导入扩展：' + r.name + '（v' + r.version + '）'); }
+      try { const r = await invokeWithShellConfirm('import_extension_zip', { path: p }); openForms.clear(); await refresh(true); setStatus('已导入扩展：' + r.name + '（v' + r.version + '）'); }
       catch (e) { setStatus('导入失败：' + e, true); }
     };
     $e('extImportFolderBtn').onclick = async () => {
       const p = $e('extFolderPath').value.trim();
       if (!p) { setStatus('请粘贴扩展文件夹路径（内含 manifest.json）', true); return; }
-      try { const r = await invoke('import_extension_folder', { path: p }); openForms.clear(); await refresh(true); setStatus('已导入扩展：' + r.name + '（v' + r.version + '）'); }
+      try { const r = await invokeWithShellConfirm('import_extension_folder', { path: p }); openForms.clear(); await refresh(true); setStatus('已导入扩展：' + r.name + '（v' + r.version + '）'); }
       catch (e) { setStatus('导入失败：' + e, true); }
     };
     $e('extInstallUrlBtn').onclick = async () => {
       const u = $e('extUrlInput').value.trim();
       if (!u) { setStatus('请输入扩展包 https:// 直链', true); return; }
       setStatus('正在下载安装…');
-      try { const r = await invoke('install_extension_url', { url: u }); openForms.clear(); await refresh(true); setStatus('已从链接安装：' + r.name + '（以后可点「按来源更新」升级）'); }
+      try { const r = await invokeWithShellConfirm('install_extension_url', { url: u }); openForms.clear(); await refresh(true); setStatus('已从链接安装：' + r.name + '（以后可点「按来源更新」升级）'); }
       catch (e) { setStatus('下载安装失败：' + e, true); }
     };
     $e('extCopyGuide').onclick = async () => {
       try { await invoke('copy_text', { text: EXT_DEV_GUIDE }); setStatus('已复制《AI 扩展开发规范》到剪贴板，直接粘给 AI 让它帮你写工具即可。'); }
       catch (e) { setStatus('复制失败：' + e, true); }
     };
+    const genBtn = $e('extAiGenBtn');
+    const genStatus = $e('extAiGenStatus');
+    if (genBtn) {
+      genBtn.onclick = async () => {
+        const requirement = ($e('extAiPrompt') && $e('extAiPrompt').value || '').trim();
+        if (!requirement) {
+          if (genStatus) { genStatus.textContent = '请先输入功能描述'; genStatus.style.color = 'var(--danger)'; }
+          return;
+        }
+        genBtn.disabled = true;
+        if (genStatus) { genStatus.textContent = '正在调用全局 AI 生成扩展，请稍候…'; genStatus.style.color = ''; }
+        try {
+          const r = await invoke('generate_extension_with_ai', { requirement, guide: EXT_DEV_GUIDE });
+          $e('extManifestText').value = r.manifestJson || JSON.stringify(r.manifest, null, 2);
+          $e('extMainJsText').value = r.mainJs || '';
+          if (genStatus) { genStatus.textContent = '已生成「' + (r.manifest && r.manifest.name || '') + '」，可点下方「沙箱试跑」验证后一键安装！'; genStatus.style.color = ''; }
+          setStatus('AI 已填入扩展代码，建议先点「沙箱试跑」验证。');
+        } catch (e) {
+          if (genStatus) { genStatus.textContent = '生成失败：' + e; genStatus.style.color = 'var(--danger)'; }
+        } finally {
+          genBtn.disabled = false;
+        }
+      };
+    }
+    const testBtn = $e('extTestRunBtn');
+    const testOut = $e('extTestOut');
+    if (testBtn && testOut) {
+      testBtn.onclick = async () => {
+        let m;
+        try { m = JSON.parse($e('extManifestText').value); }
+        catch (e) {
+          testOut.style.display = 'block';
+          testOut.style.color = 'var(--danger)';
+          testOut.textContent = 'manifest JSON 格式错误：' + e.message;
+          return;
+        }
+        const sampleText = ($e('extTestSample') && $e('extTestSample').value) || '';
+        testBtn.disabled = true;
+        testOut.style.display = 'block';
+        testOut.style.color = '';
+        testOut.textContent = '正在 QuickJS 沙箱中试跑…';
+        try {
+          const r = await invoke('test_run_extension', {
+            manifest: m,
+            mainJs: $e('extMainJsText').value || null,
+            sampleText,
+            actionId: null,
+          });
+          const lines = [];
+          lines.push((r.ok ? '✓ 试跑成功' : '✗ 试跑失败') + ' · 动作：' + (r.actionTitle || '') + ' (' + (r.actionType || '') + ') · 耗时 ' + (r.elapsedMs || 0) + 'ms');
+          if (r.ok) {
+            lines.push('');
+            lines.push('--- 返回结果 ---');
+            lines.push(r.output !== undefined && r.output !== '' ? String(r.output) : '（空返回值）');
+          } else {
+            lines.push('');
+            lines.push('--- 错误信息 ---');
+            lines.push(String(r.error || '未知错误'));
+          }
+          if (Array.isArray(r.logs) && r.logs.length) {
+            lines.push('');
+            lines.push('--- console 日志 (' + r.logs.length + ' 条) ---');
+            lines.push(r.logs.join('\n'));
+          }
+          testOut.style.color = r.ok ? '' : 'var(--danger)';
+          testOut.textContent = lines.join('\n');
+        } catch (e) {
+          testOut.style.color = 'var(--danger)';
+          testOut.textContent = '试跑校验失败：' + e;
+        } finally {
+          testBtn.disabled = false;
+        }
+      };
+    }
 
     listen('extensions-changed', () => { refresh(false).then(() => {}); });
     // Seed the JSON box with template 1 immediately for convenience.
