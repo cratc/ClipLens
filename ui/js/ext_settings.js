@@ -35,7 +35,7 @@
     '  {"id":"upper","title":"转大写","icon":"svg:edit","type":"js","script":"return input.text.toUpperCase();","after":"show-result","requirements":["text"]}',
     '- 外部脚本入口：动作不写 script，写 "entry":"myFunc"（默认入口名为动作 id 或 run），扩展目录放 main.js：main.js 里调用 register("myFunc", function(input, options, cliplens){ return ...; })。若只注册了一个函数，入口名找不到时会自动用它。',
     '- URL 模板（type:"url"）："url": "https://www.baidu.com/s?wd={{text}}"。占位符：{{text}}=URL编码后的选中文本，{{raw}}=原文，{{opt:选项id}}=URL编码后的选项值。模板必须含 {{text}} 或 {{raw}}。注意若目标是豆包自动发送，使用 https://www.doubao.com/chat/?cliplens_q={{text}}（需用户已安装配套油猴脚本）。',
-    '- AI 预设（type:"ai"）："prompt":"提示词 {{text}}"，可选 provider/model，"display":"window"（默认，打开可继续追问的流式 AI 对话窗口）或 "bubble"（后台调用全局模型，结果直接弹气泡）。复用设置页全局服务商，无需在扩展里配 Key。',
+    '- AI 预设（type:"ai"，强烈推荐）："prompt":"提示词 {{text}}"，可选 provider/model，"display":"window"（默认，打开可继续追问的流式 AI 对话窗口）或 "bubble"（后台调用全局模型，结果直接弹气泡）。复用设置页全局服务商，且 ClipLens 扩展页会自动为所有 type:"ai" 扩展提供「选模型」下拉界面供用户自由切换服务商与模型。',
     '- 内置动作（type:"builtin"）："builtin": "copy" | "append-clipboard" | "char-count" | "open-link" | "quick-translate"。',
     '- 命令动作（type:"command"）："command":"C:\\\\...\\\\app.exe", "args":["-search","{{text}}"]，{{text}} 会替换为原文。',
     '',
@@ -110,9 +110,9 @@
       mainJs: '',
       manifest: {
         id: 'ai-custom-preset', name: 'AI 自定义', version: '1.0.0', icon: 'svg:sparkles',
-        description: '后台调用设置页的全局 AI 模型，把结果弹成气泡；想改提示词直接在「编辑清单」里改。',
-        actions: [{ id: 'gen', title: 'AI 起标题', icon: 'svg:sparkles', type: 'js', after: 'show-result', requirements: ['text'],
-          script: 'const ans = cliplens.ai.chat({ prompt: "请根据下面内容起 5 个吸引人的中文标题，每行一个，不要编号：\\n\\n{{text}}" });\nreturn ans;' }]
+        description: '后台调用全局 AI 模型并把结果弹成气泡，可在扩展卡片直接点「选模型」切换服务商与模型。',
+        actions: [{ id: 'gen', title: 'AI 起标题', icon: 'svg:sparkles', type: 'ai', display: 'bubble', requirements: ['text'],
+          prompt: '请根据下面内容起 5 个吸引人的中文标题，每行一个，不要编号：\n\n{{text}}' }]
       }
     },
     {
@@ -174,6 +174,43 @@
       s.onclick = onClick;
     }
     container.appendChild(s);
+  }
+
+  function isAiAction(a) {
+    if (!a || typeof a !== 'object') return false;
+    if (a.type === 'ai') return true;
+    return !a.type && typeof a.prompt === 'string' && a.prompt.trim() !== '' && !a.script && !a.url && !a.builtin && !a.command;
+  }
+
+  function collectAiActions(mf) {
+    const out = [];
+    const walk = (list, prefix) => {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (!a || typeof a !== 'object') continue;
+        if (isAiAction(a)) {
+          out.push({ action: a, title: (prefix ? prefix + ' / ' : '') + (a.title || a.id || ('动作 ' + (i + 1))) });
+        }
+        if (Array.isArray(a.submenu) && a.submenu.length) {
+          walk(a.submenu, a.title || a.id || '');
+        }
+      }
+    };
+    walk(mf && mf.actions, '');
+    return out;
+  }
+
+  function parseExtAiInfo(it) {
+    if (!it || it.invalid || !it.manifestJson) return { count: 0, models: [] };
+    try {
+      const mf = JSON.parse(it.manifestJson);
+      const list = collectAiActions(mf);
+      const models = Array.from(new Set(list.map((x) => (x.action.model || '').trim()).filter(Boolean)));
+      return { count: list.length, models };
+    } catch (e) {
+      return { count: 0, models: [] };
+    }
   }
 
   async function refresh(forceRender) {
@@ -280,6 +317,11 @@
         if (perms.length) card.appendChild(el('div', 'info', '权限：' + perms.join(' / ')));
       }
 
+      const aiInfo = parseExtAiInfo(it);
+      if (aiInfo.count > 0 && aiInfo.models.length > 0) {
+        card.appendChild(el('div', 'info', '当前模型：' + aiInfo.models.join(' / ')));
+      }
+
       if (it.invalid) {
         card.appendChild(el('div', 'hint', it.error || '清单解析失败'));
       }
@@ -292,6 +334,12 @@
         const b = el('button', 'btn btn-sm', '参数设置 (' + it.options.length + ')');
         b.onclick = () => toggleForm('opt:' + it.id, it, 'opt');
         ops.appendChild(b);
+      }
+      if (!it.invalid && aiInfo.count > 0) {
+        const mBtn = el('button', 'btn btn-sm', '选模型');
+        mBtn.title = '选择该扩展调用的 AI 服务商与模型（可统一设置或按子动作分别指定）';
+        mBtn.onclick = () => toggleForm('ai:' + it.id, it, 'ai');
+        ops.appendChild(mBtn);
       }
       if (!it.invalid) {
         const icBtn = el('button', 'btn btn-sm', '改图标');
@@ -344,6 +392,7 @@
       card.appendChild(ops);
 
       if (openForms.has('opt:' + it.id)) card.appendChild(buildOptForm(it));
+      if (openForms.has('ai:' + it.id)) card.appendChild(buildModelForm(it));
       if (openForms.has('ic:' + it.id)) card.appendChild(buildIconForm(it));
       if (openForms.has('mf:' + it.id)) card.appendChild(buildManifestForm(it));
 
@@ -434,6 +483,181 @@
     const actions = el('div', 'form-actions');
     actions.append(save, cancel);
     f.appendChild(actions);
+    return f;
+  }
+
+  function buildModelForm(it) {
+    const f = el('div', 'form');
+    let mf;
+    try {
+      mf = JSON.parse(it.manifestJson);
+    } catch (e) {
+      f.appendChild(el('div', 'hint', '清单 JSON 解析失败：' + e.message));
+      return f;
+    }
+    const aiList = collectAiActions(mf);
+    if (!aiList.length) {
+      f.appendChild(el('div', 'hint', '该扩展没有可配置的 AI 动作。'));
+      return f;
+    }
+
+    f.appendChild(el('b', '', 'AI 模型设置 · ' + it.name));
+    f.appendChild(el('div', 'hint', '选择该扩展调用的 AI 服务商与模型（留默认则使用设置页第一个启用的服务商与第一个模型）。保存后即时热生效。'));
+
+    const targets = [];
+    if (aiList.length > 1) {
+      targets.push({ key: 'all', label: '全部 AI 动作（统一设置）', actions: aiList.map((x) => x.action) });
+    }
+    aiList.forEach((x, idx) => {
+      targets.push({ key: 'act:' + idx, label: x.title, actions: [x.action] });
+    });
+
+    let activeIdx = 0;
+    let providers = [];
+    const targetWrap = el('div', 'icon-targets');
+    const targetBtns = [];
+
+    const grid = el('div', 'grid2');
+    const pWrap = el('div', '');
+    pWrap.appendChild(el('label', '', '服务商'));
+    const pSel = document.createElement('select');
+    pWrap.appendChild(pSel);
+
+    const mWrap = el('div', '');
+    mWrap.appendChild(el('label', '', '模型'));
+    const mSel = document.createElement('select');
+    mWrap.appendChild(mSel);
+
+    grid.append(pWrap, mWrap);
+
+    function currentPair(idx) {
+      const acts = targets[idx].actions;
+      const p0 = (acts[0].provider || '').trim();
+      const m0 = (acts[0].model || '').trim();
+      const sameP = acts.every((a) => (a.provider || '').trim() === p0);
+      const sameM = acts.every((a) => (a.model || '').trim() === m0);
+      return { provider: sameP ? p0 : '', model: sameM ? m0 : '', mixed: !sameP || !sameM };
+    }
+
+    function fillModels(pid, selectedModel) {
+      mSel.innerHTML = '';
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = '默认（服务商第一个模型）';
+      mSel.appendChild(def);
+      const p = pid
+        ? providers.find((x) => x.id === pid)
+        : (providers.find((x) => x.enabled) || providers[0]);
+      const models = (p && Array.isArray(p.models)) ? p.models : [];
+      models.forEach((m) => {
+        const o = document.createElement('option');
+        o.value = m;
+        o.textContent = m;
+        mSel.appendChild(o);
+      });
+      if (selectedModel && !models.includes(selectedModel)) {
+        const o = document.createElement('option');
+        o.value = selectedModel;
+        o.textContent = selectedModel + '（当前）';
+        mSel.appendChild(o);
+      }
+      mSel.value = selectedModel || '';
+    }
+
+    function refreshTargetLabels() {
+      targetBtns.forEach((btn, idx) => {
+        btn.classList.toggle('on', idx === activeIdx);
+        if (idx > 0 || aiList.length === 1) {
+          const a = targets[idx].actions[0];
+          const tag = (a.model || '').trim();
+          btn.textContent = targets[idx].label + (tag ? ' · ' + tag : '');
+        }
+      });
+    }
+
+    function selectTarget(idx) {
+      activeIdx = idx;
+      const pair = currentPair(idx);
+      pSel.value = pair.provider;
+      if (pSel.value !== pair.provider && pair.provider) {
+        const o = document.createElement('option');
+        o.value = pair.provider;
+        o.textContent = pair.provider + '（当前）';
+        pSel.appendChild(o);
+        pSel.value = pair.provider;
+      }
+      fillModels(pSel.value, pair.model);
+      refreshTargetLabels();
+    }
+
+    pSel.onchange = () => {
+      const pid = pSel.value;
+      fillModels(pid, '');
+      targets[activeIdx].actions.forEach((a) => {
+        a.provider = pid;
+        a.model = '';
+      });
+      refreshTargetLabels();
+    };
+
+    mSel.onchange = () => {
+      const mid = mSel.value;
+      targets[activeIdx].actions.forEach((a) => {
+        a.provider = pSel.value;
+        a.model = mid;
+      });
+      refreshTargetLabels();
+    };
+
+    if (targets.length > 1) {
+      targets.forEach((t, idx) => {
+        const b = el('button', 'icon-target-btn', t.label);
+        b.type = 'button';
+        b.onclick = () => selectTarget(idx);
+        targetBtns.push(b);
+        targetWrap.appendChild(b);
+      });
+      f.appendChild(targetWrap);
+    }
+    f.appendChild(grid);
+
+    const save = el('button', 'btn btn-sm btn-primary', '保存模型并热生效');
+    save.type = 'button';
+    save.onclick = async () => {
+      try {
+        await invoke('save_extension_manifest', { extId: it.id, manifestText: JSON.stringify(mf, null, 2) });
+        openForms.clear();
+        await refresh(true);
+      } catch (e) {
+        alert('保存模型失败：' + e);
+      }
+    };
+    const cancel = el('button', 'btn btn-sm', '取消');
+    cancel.type = 'button';
+    cancel.style.marginLeft = '8px';
+    cancel.onclick = () => { openForms.clear(); renderList(); };
+    const actions = el('div', 'form-actions');
+    actions.append(save, cancel);
+    f.appendChild(actions);
+
+    invoke('get_config').then((c) => {
+      providers = (c && Array.isArray(c.providers)) ? c.providers : [];
+      pSel.innerHTML = '';
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = '默认（第一个启用的服务商）';
+      pSel.appendChild(def);
+      providers.forEach((p) => {
+        const o = document.createElement('option');
+        o.value = p.id;
+        o.textContent = p.name + (p.enabled ? '' : '（已禁用）');
+        pSel.appendChild(o);
+      });
+      selectTarget(0);
+    }).catch(() => {
+      selectTarget(0);
+    });
+
     return f;
   }
 
