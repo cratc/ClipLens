@@ -197,6 +197,42 @@ pub fn read_text() -> Option<String> {
     result
 }
 
+fn png_format() -> u32 {
+    use std::sync::OnceLock;
+    static PNG: OnceLock<u32> = OnceLock::new();
+    *PNG.get_or_init(|| register_clip_format("PNG"))
+}
+
+fn is_image_format(fmt: u32, png: u32) -> bool {
+    fmt == CF_BITMAP as u32
+        || fmt == CF_DIB as u32
+        || fmt == CF_DIBV5 as u32
+        || (png != 0 && fmt == png)
+}
+
+/// True when the clipboard currently carries a bitmap/picture payload
+/// (CF_BITMAP / CF_DIB / CF_DIBV5 / registered "PNG"). Callers use this to avoid
+/// restoring an old snapshot over a fresh screenshot another app just wrote.
+pub fn has_image() -> bool {
+    if !open_retry() {
+        return false;
+    }
+    let mut found = false;
+    unsafe {
+        let png = png_format();
+        let mut fmt = EnumClipboardFormats(0);
+        while fmt != 0 {
+            if is_image_format(fmt, png) {
+                found = true;
+                break;
+            }
+            fmt = EnumClipboardFormats(fmt);
+        }
+        CloseClipboard();
+    }
+    found
+}
+
 pub fn set_text(text: &str) -> bool {
     if !open_retry() {
         return false;
@@ -230,19 +266,84 @@ pub fn seq() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-fn send_key_combo(vk: u16) -> u32 {
+/// Tag placed in `KEYBDINPUT.dwExtraInfo` for ClipLens's own simulated Ctrl+C / Ctrl+V,
+/// so `hook::key_proc` ignores self-injected keys while still responding to keyboard input
+/// injected by remote-control tools (e.g. RustDesk, StarDesk, RDP).
+pub const SELF_INPUT_TAG: usize = 0x434C_4950; // "CLIP"
+
+fn build_key_combo(vk: u16) -> [INPUT; 4] {
     unsafe {
         let mk = |vk: u16, up: bool| -> INPUT {
             let mut i: INPUT = std::mem::zeroed();
             i.r#type = INPUT_KEYBOARD;
             i.Anonymous.ki.wVk = vk;
+            i.Anonymous.ki.dwExtraInfo = SELF_INPUT_TAG;
             if up {
                 i.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
             }
             i
         };
-        let mut inputs = [mk(VK_CONTROL, false), mk(vk, false), mk(vk, true), mk(VK_CONTROL, true)];
+        [mk(VK_CONTROL, false), mk(vk, false), mk(vk, true), mk(VK_CONTROL, true)]
+    }
+}
+
+fn send_key_combo(vk: u16) -> u32 {
+    unsafe {
+        let mut inputs = build_key_combo(vk);
         SendInput(4, inputs.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32)
+    }
+}
+
+fn is_extended_modifier(vk: u16) -> bool {
+    matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN)
+}
+
+fn build_release_modifiers(vks: &[u16]) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(vks.len() + 2);
+    let needs_mask = vks
+        .iter()
+        .any(|&vk| matches!(vk, VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN));
+    unsafe {
+        if needs_mask {
+            // Send a harmless mask key so releasing a stuck Alt/Win does not
+            // activate the window menu bar or Start menu.
+            for up in [false, true] {
+                let mut i: INPUT = std::mem::zeroed();
+                i.r#type = INPUT_KEYBOARD;
+                i.Anonymous.ki.wVk = VK_NONAME;
+                i.Anonymous.ki.dwExtraInfo = SELF_INPUT_TAG;
+                if up {
+                    i.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+                }
+                inputs.push(i);
+            }
+        }
+        for &vk in vks {
+            let mut i: INPUT = std::mem::zeroed();
+            i.r#type = INPUT_KEYBOARD;
+            i.Anonymous.ki.wVk = vk;
+            i.Anonymous.ki.wScan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16;
+            i.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP
+                | if is_extended_modifier(vk) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+            i.Anonymous.ki.dwExtraInfo = SELF_INPUT_TAG;
+            inputs.push(i);
+        }
+    }
+    inputs
+}
+
+/// Release modifier keys that were left stuck down (common with remote-control tools).
+pub fn release_modifiers(vks: &[u16]) -> u32 {
+    if vks.is_empty() {
+        return 0;
+    }
+    let mut inputs = build_release_modifiers(vks);
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
     }
 }
 
@@ -265,4 +366,67 @@ pub fn paste_text(text: &str) -> Result<(), String> {
         return Err(format!("模拟粘贴按键失败（SendInput={sent}）"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_combo_tags_every_event_with_self_input_tag() {
+        let inputs = build_key_combo(0x43);
+        unsafe {
+            assert_eq!(inputs[0].Anonymous.ki.wVk, VK_CONTROL);
+            assert_eq!(inputs[0].Anonymous.ki.dwFlags, 0);
+            assert_eq!(inputs[1].Anonymous.ki.wVk, 0x43);
+            assert_eq!(inputs[1].Anonymous.ki.dwFlags, 0);
+            assert_eq!(inputs[2].Anonymous.ki.wVk, 0x43);
+            assert_eq!(inputs[2].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(inputs[3].Anonymous.ki.wVk, VK_CONTROL);
+            assert_eq!(inputs[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            for inp in &inputs {
+                assert_eq!(inp.r#type, INPUT_KEYBOARD);
+                assert_eq!(inp.Anonymous.ki.dwExtraInfo, SELF_INPUT_TAG);
+            }
+        }
+    }
+
+    #[test]
+    fn bitmap_formats_are_detected_as_images() {
+        let png = 0xC123;
+        for fmt in [CF_BITMAP as u32, CF_DIB as u32, CF_DIBV5 as u32, png] {
+            assert!(is_image_format(fmt, png), "format {fmt:#x} should be an image");
+        }
+        assert!(!is_image_format(CF_UNICODETEXT as u32, png));
+        assert!(!is_image_format(CF_HDROP as u32, png));
+        // Before "PNG" is registered (returns 0), only the standard formats match.
+        assert!(!is_image_format(0xC123, 0));
+    }
+
+    #[test]
+    fn release_modifiers_tags_events_and_masks_alt_win() {
+        let shift_only = build_release_modifiers(&[VK_RSHIFT]);
+        assert_eq!(shift_only.len(), 1);
+        unsafe {
+            assert_eq!(shift_only[0].Anonymous.ki.wVk, VK_RSHIFT);
+            assert_eq!(shift_only[0].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(shift_only[0].Anonymous.ki.dwExtraInfo, SELF_INPUT_TAG);
+        }
+
+        let with_alt = build_release_modifiers(&[VK_RMENU, VK_RCONTROL]);
+        assert_eq!(with_alt.len(), 4);
+        unsafe {
+            assert_eq!(with_alt[0].Anonymous.ki.wVk, VK_NONAME);
+            assert_eq!(with_alt[0].Anonymous.ki.dwFlags, 0);
+            assert_eq!(with_alt[1].Anonymous.ki.wVk, VK_NONAME);
+            assert_eq!(with_alt[1].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(with_alt[2].Anonymous.ki.wVk, VK_RMENU);
+            assert_eq!(with_alt[2].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(with_alt[3].Anonymous.ki.wVk, VK_RCONTROL);
+            assert_eq!(with_alt[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+            for inp in &with_alt {
+                assert_eq!(inp.Anonymous.ki.dwExtraInfo, SELF_INPUT_TAG);
+            }
+        }
+    }
 }
